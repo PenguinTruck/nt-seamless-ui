@@ -304,6 +304,189 @@ class LayerDelegate(QStyledItemDelegate):
         p.restore()
 
 
+class BrowserDefaultWizardDialog(QDialog):
+    """Para-Automated wizard: deep-links Windows Default Apps straight to NTSeamlessBrowser
+    over RAIL, polls UserChoice in the background, and auto-closes Windows Settings once done.
+    """
+
+    def __init__(
+        self,
+        bottle_name: str,
+        gpu: str,
+        use_shm: bool,
+        use_vsock_video: bool,
+        cursor_park: str,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.bottle_name = bottle_name
+        self.gpu = gpu
+        self.use_shm = use_shm
+        self.use_vsock_video = use_vsock_video
+        self.cursor_park = cursor_park
+        self._busy = False
+        self._finished = False
+        self._threads: list[QThread] = []
+
+        self.setWindowTitle(f"設定 Linux 預設瀏覽器 — {bottle_name}")
+        self.setMinimumWidth(520)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+
+        lay.addWidget(label("將 Windows 網頁連結全部交給 Linux 瀏覽器開啟", bold=True, px=16, wrap=True))
+        lay.addWidget(
+            label(
+                "因 Windows 11 24H2 UCPD 安全機制禁止背景直接覆寫 http/https 雜湊，"
+                "我們會直接將「NTSeamlessBrowser」設定頁投影出來，你只需點 1 下「設為預設值 (Set default)」，"
+                "精靈偵測生效後會自動關閉設定視窗。",
+                "muted",
+                13,
+                wrap=True,
+            )
+        )
+
+        card = QFrame()
+        card.setObjectName("panel")
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(14, 12, 14, 12)
+        cl.setSpacing(8)
+        self.lbl_s1 = label("⏳ 1. 註冊 NTSeamlessBrowser 與 DISM 預設關聯...", "muted", 13, wrap=True)
+        self.lbl_s2 = label("○  2. 透過 RAIL 投影 Windows 預設應用程式頁面", "muted", 13, wrap=True)
+        self.lbl_s3 = label("○  3. 在投影視窗最上方點一下「設為預設值 (Set default)」", "muted", 13, wrap=True)
+        self.lbl_cur = label("", "muted", 12, wrap=True, copy=True)
+        for w in (self.lbl_s1, self.lbl_s2, self.lbl_s3, self.lbl_cur):
+            cl.addWidget(w)
+        lay.addWidget(card)
+
+        self.btn_reopen = button("重新投影設定頁", self._start_step, tip="若不小心關掉 Windows 設定視窗，可重新開啟")
+        self.btn_test = button("測試開啟網頁", self._test_url, tip="從 Windows Shell 開啟 https://github.com/PenguinTruck 驗證轉送到 Linux 瀏覽器")
+        self.btn_test.setEnabled(False)
+        self.btn_close = button("關閉", self.accept, "primary")
+        lay.addLayout(row(self.btn_reopen, self.btn_test, self.btn_close, gap=8))
+
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(1000)
+        self._poll_timer.timeout.connect(self._poll_once)
+
+        QTimer.singleShot(120, self._start_step)
+
+    def _spawn(self, fn: Callable[..., Any], on_done: Callable[[Any], None], on_err: Callable[[str], None]) -> None:
+        th = QThread(self)
+        wk = TaskWorker(fn)
+        wk.moveToThread(th)
+        th.started.connect(wk.run)
+
+        def _cleanup() -> None:
+            th.quit()
+            th.wait(1500)
+            if th in self._threads:
+                self._threads.remove(th)
+            wk.deleteLater()
+            th.deleteLater()
+
+        wk.done_sig.connect(lambda res: (_cleanup(), on_done(res)))
+        wk.err_sig.connect(lambda err: (_cleanup(), on_err(err)))
+        self._threads.append(th)
+        th.start()
+
+    def _start_step(self) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        self._finished = False
+        self._poll_timer.stop()
+        self.btn_reopen.setEnabled(False)
+        self.lbl_s1.setText("⏳ 1. 註冊 NTSeamlessBrowser 與 DISM 預設關聯...")
+        self.lbl_s2.setText("○  2. 透過 RAIL 投影 Windows 預設應用程式頁面")
+        self.lbl_s3.setText("○  3. 在投影視窗最上方點一下「設為預設值 (Set default)」")
+
+        def _work(log: Any = None) -> dict[str, Any]:
+            return bk.open_default_browser_settings(
+                self.bottle_name,
+                gpu=self.gpu,
+                use_shm=self.use_shm,
+                use_vsock_video=self.use_vsock_video,
+                cursor_park=self.cursor_park,
+                log=log,
+            )
+
+        def _done(st: dict[str, Any]) -> None:
+            self._busy = False
+            self.btn_reopen.setEnabled(True)
+            self.lbl_s1.setText("✓  1. 已註冊 NTSeamlessBrowser（含 DISM 預設關聯匯入）")
+            if st.get("is_default"):
+                self._mark_complete(st, auto_close_settings=False)
+            else:
+                self.lbl_s2.setText("✓  2. 已投影 Windows 預設應用程式頁面（NTSeamlessBrowser）")
+                self.lbl_s3.setText("👉 3. 請在投影出來的 Windows 視窗最上方點一下「設為預設值 (Set default)」...")
+                self.lbl_cur.setText(f"目前 Windows 設定：http={st.get('http_progid') or '(未設)'} / https={st.get('https_progid') or '(未設)'}")
+                self._poll_timer.start()
+
+        def _err(msg: str) -> None:
+            self._busy = False
+            self.btn_reopen.setEnabled(True)
+            self.lbl_s1.setText("✗  步驟失敗，請確認虛擬機已開機且 QGA 可連線")
+            self.lbl_cur.setText(msg.splitlines()[0] if msg else "未知錯誤")
+
+        self._spawn(_work, _done, _err)
+
+    def _poll_once(self) -> None:
+        if self._busy or self._finished:
+            return
+        self._busy = True
+
+        def _work(log: Any = None) -> dict[str, Any]:
+            return bk.get_default_browser_status(self.bottle_name)
+
+        def _done(st: dict[str, Any]) -> None:
+            self._busy = False
+            if self._finished:
+                return
+            self.lbl_cur.setText(f"目前 Windows 設定：http={st.get('http_progid') or '(未設)'} / https={st.get('https_progid') or '(未設)'}")
+            if st.get("is_default"):
+                self._mark_complete(st, auto_close_settings=True)
+
+        def _err(_msg: str) -> None:
+            self._busy = False
+
+        self._spawn(_work, _done, _err)
+
+    def _mark_complete(self, st: dict[str, Any], auto_close_settings: bool) -> None:
+        self._finished = True
+        self._poll_timer.stop()
+        self.lbl_s2.setText("✓  2. Windows 預設應用程式設定已確認")
+        self.lbl_s3.setText("✓  3. 完成！Windows 內所有 http/https 連結現在都會直接由 Linux 瀏覽器開啟")
+        self.lbl_cur.setText(f"目前 Windows 設定：http={st.get('http_progid')} / https={st.get('https_progid')}")
+        self.btn_test.setEnabled(True)
+        self.btn_close.setText("完成")
+        if auto_close_settings:
+            self._spawn(lambda log=None: bk.close_default_browser_settings(self.bottle_name, log=log), lambda _: None, lambda _: None)
+
+    def _test_url(self) -> None:
+        self.btn_test.setEnabled(False)
+        self._spawn(
+            lambda log=None: bk.test_browser_handoff(
+                self.bottle_name,
+                gpu=self.gpu,
+                use_shm=self.use_shm,
+                use_vsock_video=self.use_vsock_video,
+                cursor_park=self.cursor_park,
+                log=log,
+            ),
+            lambda _: self.btn_test.setEnabled(True),
+            lambda msg: (self.btn_test.setEnabled(True), self.lbl_cur.setText(msg.splitlines()[0])),
+        )
+
+    def closeEvent(self, ev: Any) -> None:
+        self._poll_timer.stop()
+        for th in list(self._threads):
+            th.quit()
+            th.wait(1000)
+        super().closeEvent(ev)
+
+
 class CreateBottleDialog(QDialog):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -691,6 +874,19 @@ class MainWindow(QMainWindow):
         self.cb_cursor_park.addItem("關閉（原生 RDP・最純淨降級）", "none")
         self.cb_cursor_park.setToolTip("KWin 接管拖曳或滑鼠離開 Windows 視窗時的游標停放方式（對應 --cursor-park）")
         lay.addLayout(row(label("游標停放模式", "muted", 13), self.cb_cursor_park, gap=10))
+
+        self._section(lay, "Linux 瀏覽器整合 (URL 轉送)", "讓 Windows 內所有 http/https/mailto 連結透過 AF_VSOCK 直接由 Linux 預設瀏覽器開啟。")
+        self.btn_browser_wizard = button(
+            "一鍵設定預設瀏覽器（引導精靈）",
+            self._act_browser_wizard,
+            tip="自動註冊 NTSeamlessBrowser 並無縫投影 Windows 預設應用程式頁面，點 1 下後自動完成收尾",
+        )
+        self.btn_browser_test = button(
+            "測試開啟連結",
+            self._act_browser_test,
+            tip="從 Windows Shell 開啟 https://github.com/PenguinTruck 測試是否轉送至 Linux 瀏覽器",
+        )
+        lay.addLayout(row(self.btn_browser_wizard, self.btn_browser_test, gap=8))
 
         self._section(lay, "低延遲音訊同步 (IVSHMEM)", "透過共享記憶體無鎖環形緩衝區傳輸，支援 JACK / PipeWire / PulseAudio / ALSA 與雙路麥克風切換。")
         self.lbl_audio_status = label("音訊狀態：尚未啟動", "muted", 13, wrap=True, copy=True)
@@ -1198,6 +1394,8 @@ class MainWindow(QMainWindow):
 
         # Low-latency IVSHMEM audio status
         self._update_audio_panel(b, is_run)
+        self.btn_browser_wizard.setEnabled(is_run)
+        self.btn_browser_test.setEnabled(is_run)
 
         # Files
         if b.mountpoint:
@@ -1387,6 +1585,34 @@ class MainWindow(QMainWindow):
         if not b:
             return
         self._run_bg(f"停止音訊同步 ({b.name})", bk.stop_audio_host, b.name)
+
+    def _act_browser_wizard(self) -> None:
+        b = self._current_bottle()
+        if not b or b.state != "running":
+            return
+        dlg = BrowserDefaultWizardDialog(
+            b.name,
+            gpu=self.cb_gpu.currentData() or "nvidia",
+            use_shm=self.chk_rail_shm.isChecked(),
+            use_vsock_video=self.chk_rail_vsock.isChecked(),
+            cursor_park=self.cb_cursor_park.currentData() or "monitor",
+            parent=self,
+        )
+        dlg.exec_()
+
+    def _act_browser_test(self) -> None:
+        b = self._current_bottle()
+        if not b or b.state != "running":
+            return
+        self._run_bg(
+            "測試 Windows -> Linux 瀏覽器轉送",
+            bk.test_browser_handoff,
+            b.name,
+            gpu=self.cb_gpu.currentData() or "nvidia",
+            use_shm=self.chk_rail_shm.isChecked(),
+            use_vsock_video=self.chk_rail_vsock.isChecked(),
+            cursor_park=self.cb_cursor_park.currentData() or "monitor",
+        )
 
     def _act_switch_runner(self) -> None:
         b = self._current_bottle()
