@@ -350,11 +350,64 @@ class _X11Docker:
             lib.XFree.argtypes = [ctypes.c_void_p]
             lib.XMoveResizeWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint]
             lib.XRaiseWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+            lib.XGetGeometry.argtypes = [
+                ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+                ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+            ]
+            lib.XGetGeometry.restype = ctypes.c_int
+            lib.XTranslateCoordinates.argtypes = [
+                ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+                ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
+            ]
+            lib.XTranslateCoordinates.restype = ctypes.c_int
             lib.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
             lib.XFlush.argtypes = [ctypes.c_void_p]
             self._lib = lib
         except OSError:
             self._lib = None
+
+    def get_outer_frame_rect(self, xid: int) -> tuple[int, int, int, int] | None:
+        """Return actual physical X11 outer frame (x, y, w, h) including WM titlebar/borders (HiDPI-exact)."""
+        if not self._lib or not xid:
+            return None
+        dpy = self._lib.XOpenDisplay(None)
+        if not dpy:
+            return None
+        try:
+            root = self._lib.XDefaultRootWindow(dpy)
+            rr = ctypes.c_ulong()
+            x, y = ctypes.c_int(), ctypes.c_int()
+            w, h, bw, dep = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+            if not self._lib.XGetGeometry(
+                dpy, xid, ctypes.byref(rr), ctypes.byref(x), ctypes.byref(y),
+                ctypes.byref(w), ctypes.byref(h), ctypes.byref(bw), ctypes.byref(dep),
+            ):
+                return None
+            rx, ry = ctypes.c_int(), ctypes.c_int()
+            ch = ctypes.c_ulong()
+            self._lib.XTranslateCoordinates(dpy, xid, root, 0, 0, ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(ch))
+            atom_fe = self._lib.XInternAtom(dpy, b"_NET_FRAME_EXTENTS", 0)
+            at, af, ni, ba = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
+            prop = ctypes.c_void_p()
+            fl = fr = ft = fb = 0
+            if (
+                self._lib.XGetWindowProperty(
+                    dpy, xid, atom_fe, 0, 4, 0, 0,
+                    ctypes.byref(at), ctypes.byref(af), ctypes.byref(ni), ctypes.byref(ba), ctypes.byref(prop),
+                ) == 0
+                and prop.value
+                and ni.value >= 4
+            ):
+                try:
+                    vals = (ctypes.c_ulong * 4).from_address(prop.value)
+                    fl, fr, ft, fb = int(vals[0]), int(vals[1]), int(vals[2]), int(vals[3])
+                finally:
+                    self._lib.XFree(prop)
+            return rx.value - fl, ry.value - ft, int(w.value) + fl + fr, int(h.value) + ft + fb
+        finally:
+            self._lib.XCloseDisplay(dpy)
 
     def find_by_wm_class(self, target_cls: str) -> int | None:
         if not self._lib:
@@ -401,7 +454,7 @@ class _X11Docker:
         finally:
             self._lib.XCloseDisplay(dpy)
 
-    def move_resize(self, xid: int, x: int, y: int, w: int, h: int, raise_win: bool = False) -> bool:
+    def move_resize(self, xid: int, x: int, y: int, w: int, h: int, activate: bool = False) -> bool:
         if not self._lib or not xid or w < 100 or h < 100:
             return False
         dpy = self._lib.XOpenDisplay(None)
@@ -409,6 +462,7 @@ class _X11Docker:
             return False
         try:
             root = self._lib.XDefaultRootWindow(dpy)
+            mask = (1 << 19) | (1 << 20)  # SubstructureNotifyMask | SubstructureRedirectMask
             atom_mr = self._lib.XInternAtom(dpy, b"_NET_MOVERESIZE_WINDOW", 0)
             ev = _XClientMessageEvent()
             ev.type = 33  # ClientMessage
@@ -423,10 +477,22 @@ class _X11Docker:
             ev.data.l[2] = int(y)
             ev.data.l[3] = int(w)
             ev.data.l[4] = int(h)
-            mask = (1 << 19) | (1 << 20)  # SubstructureNotifyMask | SubstructureRedirectMask
             self._lib.XSendEvent(dpy, root, 0, mask, ctypes.byref(ev))
             self._lib.XMoveResizeWindow(dpy, xid, int(x), int(y), int(w), int(h))
-            if raise_win:
+            if activate:
+                # EWMH _NET_ACTIVE_WINDOW (source=2 pager) reliably raises above maximized host windows in KWin/Mutter
+                atom_act = self._lib.XInternAtom(dpy, b"_NET_ACTIVE_WINDOW", 0)
+                act = _XClientMessageEvent()
+                act.type = 33
+                act.send_event = 1
+                act.display = dpy
+                act.window = xid
+                act.message_type = atom_act
+                act.format = 32
+                act.data.l[0] = 2  # source = pager
+                act.data.l[1] = 0
+                act.data.l[2] = 0
+                self._lib.XSendEvent(dpy, root, 0, mask, ctypes.byref(act))
                 self._lib.XRaiseWindow(dpy, xid)
             self._lib.XFlush(dpy)
             return True
@@ -443,7 +509,7 @@ class BrowserDefaultWizardDialog(QDialog):
     and close as one seamless unit, polls UserChoice in the background, and auto-closes once done.
     """
 
-    DOCK_RIGHT_WIDTH = 840
+    DOCK_RIGHT_WIDTH_LOGICAL = 680
 
     def __init__(
         self,
@@ -452,14 +518,17 @@ class BrowserDefaultWizardDialog(QDialog):
         use_shm: bool,
         use_vsock_video: bool,
         cursor_park: str,
-        parent: QWidget | None = None,
+        anchor_screen: Any = None,
     ):
-        super().__init__(parent)
+        # Independent top-level dialog (parent=None) so dragging/clicking the wizard never pulls
+        # a maximized lsw-ui main window up over the docked Windows Settings RAIL window.
+        super().__init__(None)
         self.bottle_name = bottle_name
         self.gpu = gpu
         self.use_shm = use_shm
         self.use_vsock_video = use_vsock_video
         self.cursor_park = cursor_park
+        self._anchor_screen = anchor_screen
         self._busy = False
         self._finished = False
         self._positioned = False
@@ -468,8 +537,8 @@ class BrowserDefaultWizardDialog(QDialog):
         self._threads: list[QThread] = []
 
         self.setWindowTitle(f"設定 Linux 預設瀏覽器 — {bottle_name}")
-        self.setMinimumSize(440, 560)
-        self.resize(460, 600)
+        self.setMinimumSize(400, 500)
+        self.resize(420, 540)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 18)
@@ -525,12 +594,12 @@ class BrowserDefaultWizardDialog(QDialog):
         super().showEvent(ev)
         if not self._positioned:
             self._positioned = True
-            scr = self.screen() or QApplication.primaryScreen()
+            scr = self._anchor_screen or self.screen() or QApplication.primaryScreen()
             if scr:
                 ag = scr.availableGeometry()
-                total_w = self.width() + self.DOCK_RIGHT_WIDTH
-                x = max(ag.left() + 16, ag.left() + (ag.width() - total_w) // 2)
-                y = max(ag.top() + 24, ag.top() + (ag.height() - self.height()) // 2)
+                total_w = self.width() + self.DOCK_RIGHT_WIDTH_LOGICAL
+                x = max(ag.left() + 12, ag.left() + (ag.width() - total_w) // 2)
+                y = max(ag.top() + 20, ag.top() + (ag.height() - self.height()) // 2)
                 self.move(x, y)
 
     def moveEvent(self, ev: Any) -> None:
@@ -544,21 +613,39 @@ class BrowserDefaultWizardDialog(QDialog):
             self._dock_sync_timer.start()
 
     def _dock_target_rect(self) -> tuple[int, int, int, int]:
-        fg = self.frameGeometry()
-        scr = self.screen() or QApplication.primaryScreen()
+        # Query actual physical X11 outer frame of this wizard so HiDPI scaling (1.25x/1.375x/1.5x/2x)
+        # and WM titlebar extents align pixel-for-pixel with the docked RAIL window.
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        scr = self.screen() or self._anchor_screen or QApplication.primaryScreen()
         ag = scr.availableGeometry() if scr else QRect(0, 0, 1920, 1080)
-        sx = fg.right() + 1
-        sy = fg.top()
-        avail_w = max(520, ag.right() - sx - 8)
-        sw = min(self.DOCK_RIGHT_WIDTH, avail_w)
-        sh = max(500, fg.height())
+        scr_geo = scr.geometry() if scr else QRect(0, 0, 1920, 1080)
+        # Convert Qt logical screen right edge to physical X11 pixels
+        mon_right_px = int(round((scr_geo.left() + scr_geo.width()) * dpr)) if scr_geo.left() == 0 else int(round(ag.left() + ag.width() * dpr))
+        outer = _X11_DOCKER.get_outer_frame_rect(int(self.winId()))
+        if outer:
+            fx, fy, fw, fh = outer
+            sx = fx + fw
+            sy = fy
+            sh = max(500, fh)
+            # Infer physical monitor right edge cleanly from wizard's actual physical X coordinate
+            phys_mon_w = int(round(scr_geo.width() * dpr))
+            mon_idx = max(0, fx // max(1, phys_mon_w))
+            mon_right_px = (mon_idx + 1) * phys_mon_w
+        else:
+            fg = self.frameGeometry()
+            sx = int(round((fg.right() + 1) * dpr))
+            sy = int(round(fg.top() * dpr))
+            sh = max(500, int(round(fg.height() * dpr)))
+        want_w = int(round(self.DOCK_RIGHT_WIDTH_LOGICAL * dpr))
+        avail_w = max(560, mon_right_px - sx - 12)
+        sw = min(want_w, avail_w)
         return sx, sy, sw, sh
 
-    def _sync_dock_position(self, raise_win: bool = False) -> None:
+    def _sync_dock_position(self, activate: bool = False) -> None:
         if not self._docked_xid or self._finished:
             return
         x, y, w, h = self._dock_target_rect()
-        _X11_DOCKER.move_resize(self._docked_xid, x, y, w, h, raise_win=raise_win)
+        _X11_DOCKER.move_resize(self._docked_xid, x, y, w, h, activate=activate)
 
     def _try_attach_settings_window(self) -> None:
         self._dock_attempts += 1
@@ -566,9 +653,9 @@ class BrowserDefaultWizardDialog(QDialog):
         if xid:
             self._docked_xid = xid
             self._dock_find_timer.stop()
-            self._sync_dock_position(raise_win=True)
-            # Re-snap once after 450ms in case RAIL restores cached window geometry right after first map
-            QTimer.singleShot(450, lambda: self._sync_dock_position(raise_win=False))
+            self._sync_dock_position(activate=True)
+            # Re-snap + re-activate once after 450ms in case RAIL restores cached geometry on map
+            QTimer.singleShot(450, lambda: self._sync_dock_position(activate=True))
             self.lbl_s2.setText("✓  2. 已投影並貼齊右側 Windows 設定視窗（NTSeamlessBrowser）")
         elif self._dock_attempts >= 80:  # ~12s
             self._dock_find_timer.stop()
@@ -1806,15 +1893,24 @@ class MainWindow(QMainWindow):
         b = self._current_bottle()
         if not b or b.state != "running":
             return
+        old = getattr(self, "_browser_wizard", None)
+        if old is not None:
+            try:
+                old.close()
+            except Exception:
+                pass
         dlg = BrowserDefaultWizardDialog(
             b.name,
             gpu=self.cb_gpu.currentData() or "nvidia",
             use_shm=self.chk_rail_shm.isChecked(),
             use_vsock_video=self.chk_rail_vsock.isChecked(),
             cursor_park=self.cb_cursor_park.currentData() or "monitor",
-            parent=self,
+            anchor_screen=self.screen(),
         )
-        dlg.exec_()
+        self._browser_wizard = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _act_browser_test(self) -> None:
         b = self._current_bottle()
