@@ -1050,11 +1050,24 @@ class MainWindow(QMainWindow):
         self.cb_audio_mic.addItem("RDP AUDIN（免驅動・反作弊安全降級）", "rdp-audin")
         self.cb_audio_mic.addItem("僅播放（關閉麥克風）", "off")
 
+        self.cb_audio_latency = QComboBox()
+        self.cb_audio_latency.addItem("自動（RT 低延遲・8 ms 緩衝）", 0)
+        self.cb_audio_latency.addItem("極低延遲（4 ms 緩衝・建議開啟 RT）", 4)
+        self.cb_audio_latency.addItem("低延遲（6 ms 緩衝）", 6)
+        self.cb_audio_latency.addItem("平衡（10 ms 緩衝）", 10)
+        self.cb_audio_latency.addItem("穩定（20 ms 緩衝・抗高負載）", 20)
+
         self.btn_audio_apply = button("啟動 / 套用音訊", self._act_audio_apply, "primary")
+        self.btn_audio_auth_rt = button(
+            "授權 RT 即時排程",
+            self._act_audio_auth_rt,
+            tip="透過系統授權 (pkexec) 設定 /etc/security/limits.d 與 CAP_SYS_NICE，啟用 SCHED_FIFO 即時音訊排程以降低延遲與 xrun",
+        )
         self.btn_audio_stop = button("停止音訊", self._act_audio_stop)
         lay.addLayout(row(label("輸出後端"), self.cb_audio_backend, gap=10))
         lay.addLayout(row(label("麥克風模式"), self.cb_audio_mic, gap=10))
-        lay.addLayout(row(self.btn_audio_apply, self.btn_audio_stop, gap=8))
+        lay.addLayout(row(label("緩衝延遲"), self.cb_audio_latency, gap=10))
+        lay.addLayout(row(self.btn_audio_apply, self.btn_audio_auth_rt, self.btn_audio_stop, gap=8))
         lay.addStretch(1)
         return area
 
@@ -1754,25 +1767,35 @@ class MainWindow(QMainWindow):
             idx = self.cb_audio_mic.findData(ast.get("pref_mic_mode", "auto"))
             if idx >= 0:
                 self.cb_audio_mic.setCurrentIndex(idx)
+        if not self.cb_audio_latency.hasFocus():
+            idx = self.cb_audio_latency.findData(int(ast.get("pref_latency_ms", 0)))
+            if idx >= 0:
+                self.cb_audio_latency.setCurrentIndex(idx)
         host_on = bool(ast.get("host_alive"))
         agent_on = bool(ast.get("agent_alive"))
+        rt_on = bool(ast.get("rt_enabled"))
+        rt_prio = int(ast.get("rt_prio", 0))
+        can_rt = bool(ast.get("can_rt", True))
         if host_on:
             be = str(ast.get("backend", "")).upper()
+            rt_tag = f"RT FIFO {rt_prio}" if rt_on else "⚠ 未授權 RT"
             wrate = ast.get("win_rate", 0)
             hrate = ast.get("host_rate", 0)
             lat = ast.get("est_play_latency_ms", 0.0)
             xr = int(ast.get("underruns", 0)) + int(ast.get("overruns", 0))
             vc = "（已偵測虛擬線）" if ast.get("win_vcable_found") else "（無虛擬線，可走 RDP AUDIN）"
             ag_s = f"{wrate}→{hrate} Hz · 預估 {lat:.1f} ms · xrun {xr}" if agent_on else "等待 Windows 端 agent（請點「系統 → 部署元件」）"
-            self.lbl_audio_status.setText(f"音訊同步：執行中 [{be}] — {ag_s} {vc}")
-            self._set_label_kind(self.lbl_audio_status, "ok" if agent_on else "warn")
+            self.lbl_audio_status.setText(f"音訊同步：執行中 [{be} · {rt_tag}] — {ag_s} {vc}")
+            self._set_label_kind(self.lbl_audio_status, "ok" if (agent_on and rt_on) else "warn")
         elif is_run:
-            self.lbl_audio_status.setText("音訊同步：未啟動（點「啟動 / 套用音訊」立即啟用 IVSHMEM 低延遲音訊）")
-            self._set_label_kind(self.lbl_audio_status, "muted")
+            rt_hint = "" if can_rt else "（⚠ 尚未授權 RT 即時排程，可先點「授權 RT 即時排程」）"
+            self.lbl_audio_status.setText(f"音訊同步：未啟動（點「啟動 / 套用音訊」立即啟用 IVSHMEM 低延遲音訊）{rt_hint}")
+            self._set_label_kind(self.lbl_audio_status, "warn" if not can_rt else "muted")
         else:
             self.lbl_audio_status.setText("Wine 模式直接使用 Linux 音訊；RealNT 開機後自動啟用 IVSHMEM 音訊。")
             self._set_label_kind(self.lbl_audio_status, "muted")
         self.btn_audio_apply.setEnabled(is_run and bool(b.shmem_path))
+        self.btn_audio_auth_rt.setVisible((host_on and not rt_on) or (not host_on and not can_rt))
         self.btn_audio_stop.setVisible(host_on)
 
     def _act_audio_apply(self) -> None:
@@ -1781,14 +1804,20 @@ class MainWindow(QMainWindow):
             return
         be = self.cb_audio_backend.currentData()
         mm = self.cb_audio_mic.currentData()
+        lat = int(self.cb_audio_latency.currentData() or 0)
         self._run_bg(
-            f"啟動/套用音訊 ({be}, mic={mm})",
+            f"啟動/套用音訊 ({be}, mic={mm}, lat={lat}ms)",
             bk.ensure_audio_host,
             b.name,
             backend=be,
             mic_mode=mm,
+            latency_ms=lat,
             restart=True,
         )
+
+    def _act_audio_auth_rt(self) -> None:
+        b = self._current_bottle()
+        self._run_bg("授權 RT 即時音訊排程", bk.authorize_audio_rt, b.name if b else None)
 
     def _act_audio_stop(self) -> None:
         b = self._current_bottle()
