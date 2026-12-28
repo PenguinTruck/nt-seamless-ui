@@ -1339,19 +1339,83 @@ class MainWindow(QMainWindow):
 
     # ---- Refresh UI state ----
     def _auto_refresh(self) -> None:
-        if self.busy_count == 0:
-            self._refresh_all(quiet=True)
+        if self.busy_count == 0 and not getattr(self, "_refresh_in_flight", False):
+            self._refresh_all_async(quiet=True)
 
-    def _refresh_all(self, quiet: bool = False) -> None:
+    def _refresh_all_async(self, quiet: bool = True) -> None:
+        """Fetch libvirt/QGA/daemon status on a background thread so resize & input NEVER stutter."""
+        if getattr(self, "_refresh_in_flight", False):
+            return
+        self._refresh_in_flight = True
         prev = self.selected_name
-        try:
+        show_all_q = bool(self.chk_show_all.isChecked()) if hasattr(self, "chk_show_all") else False
+
+        def _fetch(log: Any = None) -> dict[str, Any]:
             blist = bk.list_bottles()
             daemons = bk.get_host_daemons_status()
-        except Exception as e:
-            if not quiet:
-                self.append_log(f"重新整理錯誤: {e}")
-            return
+            bmap = {b.name: b for b in blist}
+            chosen = bmap.get(prev or "") or (blist[0] if blist else None)
+            memstats: dict[str, int] = {}
+            qdata: dict[str, Any] = {}
+            if chosen:
+                if chosen.state == "running":
+                    try:
+                        memstats = bk.get_vm_memstats(chosen.vm_name)
+                    except Exception:
+                        memstats = {}
+                try:
+                    qargs = ["status", "--all"] if show_all_q else ["status"]
+                    qdata = bk.queue_cmd(chosen.image, qargs)
+                except Exception:
+                    qdata = {}
+            return {"blist": blist, "daemons": daemons, "memstats": memstats, "qdata": qdata}
 
+        th = QThread()
+        wk = TaskWorker(_fetch)
+        wk.moveToThread(th)
+        pair = (th, wk)
+        _DETACHED_THREADS.append(pair)
+        th.started.connect(wk.run)
+
+        def _cleanup() -> None:
+            self._refresh_in_flight = False
+            th.quit()
+            th.wait(500)
+            if pair in _DETACHED_THREADS:
+                _DETACHED_THREADS.remove(pair)
+            wk.deleteLater()
+            th.deleteLater()
+
+        def _apply(payload: dict[str, Any]) -> None:
+            _cleanup()
+            self._apply_refresh_result(
+                payload["blist"],
+                payload["daemons"],
+                payload.get("memstats"),
+                payload.get("qdata"),
+            )
+
+        def _err(err: str) -> None:
+            _cleanup()
+            if not quiet:
+                self.append_log(f"重新整理錯誤: {err.splitlines()[0]}")
+
+        wk.done_sig.connect(_apply)
+        wk.err_sig.connect(_err)
+        th.start()
+
+    def _refresh_all(self, quiet: bool = False) -> None:
+        self._refresh_all_async(quiet=quiet)
+
+    def _apply_refresh_result(
+        self,
+        blist: list[Any],
+        daemons: dict[str, Any],
+        memstats: dict[str, int] | None = None,
+        qdata: dict[str, Any] | None = None,
+    ) -> None:
+        prev = self.selected_name
+        self._cached_memstats = memstats or {}
         self.bottles = {b.name: b for b in blist}
         self._fill_layers(blist)
 
@@ -1359,7 +1423,7 @@ class MainWindow(QMainWindow):
         if chosen:
             self._select_row(chosen.name)
             self._update_detail(chosen)
-            self._refresh_queue()
+            self._refresh_queue(preloaded=qdata)
         else:
             self._show_no_bottles()
         self._update_host(daemons)
@@ -1551,7 +1615,7 @@ class MainWindow(QMainWindow):
 
         # System
         if is_run:
-            ms = bk.get_vm_memstats(b.vm_name)
+            ms = getattr(self, "_cached_memstats", None) or {}
             act = ms.get("actual", 0) // 1024
             rss = ms.get("rss", 0) // 1024
             us = ms.get("usable", ms.get("unused", 0)) // 1024
@@ -1906,12 +1970,15 @@ class MainWindow(QMainWindow):
         subprocess.Popen(["xdg-open", b.mountpoint], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     # ---- Queue / 3D Branch / 2c Review ----
-    def _refresh_queue(self) -> None:
+    def _refresh_queue(self, preloaded: dict[str, Any] | None = None) -> None:
         b = self._current_bottle()
         if not b:
             return
-        args = ["status", "--all"] if self.chk_show_all.isChecked() else ["status"]
-        j = bk.queue_cmd(b.image, args)
+        if preloaded is not None:
+            j = preloaded
+        else:
+            args = ["status", "--all"] if self.chk_show_all.isChecked() else ["status"]
+            j = bk.queue_cmd(b.image, args)
         keep = self._selected_conflict_id()
 
         rows: list[tuple[str, str, str, str, str, str]] = []
