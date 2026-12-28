@@ -379,6 +379,9 @@ class RailEmbedWidget(QWidget):
         self._placeholder.show()
 
 
+_DETACHED_THREADS: list[tuple[QThread, TaskWorker]] = []
+
+
 class BrowserDefaultWizardDialog(QDialog):
     """Single-window Para-Automated wizard: left pane shows live steps and controls,
     right pane natively embeds the live Windows Settings RAIL window as a Qt widget
@@ -402,8 +405,8 @@ class BrowserDefaultWizardDialog(QDialog):
         self.cursor_park = cursor_park
         self._busy = False
         self._finished = False
+        self._closed = False
         self._bind_attempts = 0
-        self._threads: list[QThread] = []
 
         self.setWindowTitle(f"設定 Linux 預設瀏覽器 — {bottle_name}")
         self.setMinimumSize(960, 560)
@@ -473,22 +476,33 @@ class BrowserDefaultWizardDialog(QDialog):
             self._bind_timer.stop()
 
     def _spawn(self, fn: Callable[..., Any], on_done: Callable[[Any], None], on_err: Callable[[str], None]) -> None:
-        th = QThread(self)
+        th = QThread()
         wk = TaskWorker(fn)
         wk.moveToThread(th)
+        pair = (th, wk)
+        _DETACHED_THREADS.append(pair)
         th.started.connect(wk.run)
 
         def _cleanup() -> None:
             th.quit()
-            th.wait(1500)
-            if th in self._threads:
-                self._threads.remove(th)
+            th.wait(500)
+            if pair in _DETACHED_THREADS:
+                _DETACHED_THREADS.remove(pair)
             wk.deleteLater()
             th.deleteLater()
 
-        wk.done_sig.connect(lambda res: (_cleanup(), on_done(res)))
-        wk.err_sig.connect(lambda err: (_cleanup(), on_err(err)))
-        self._threads.append(th)
+        def _handle_done(res: Any) -> None:
+            _cleanup()
+            if not self._closed:
+                on_done(res)
+
+        def _handle_err(err: str) -> None:
+            _cleanup()
+            if not self._closed:
+                on_err(err)
+
+        wk.done_sig.connect(_handle_done)
+        wk.err_sig.connect(_handle_err)
         th.start()
 
     def _start_step(self) -> None:
@@ -593,13 +607,11 @@ class BrowserDefaultWizardDialog(QDialog):
         )
 
     def closeEvent(self, ev: Any) -> None:
+        self._closed = True
         self._poll_timer.stop()
         self._bind_timer.stop()
         was_active = self.embed_view._bound and not self._finished
         self.embed_view.release()
-        for th in list(self._threads):
-            th.quit()
-            th.wait(1000)
         if was_active:
             try:
                 bk.close_default_browser_settings(self.bottle_name)
