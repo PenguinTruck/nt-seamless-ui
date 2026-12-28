@@ -2,6 +2,8 @@
 """NT-Seamless Scaffold Control Center (PyQt5)."""
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
 import json
 import os
 import subprocess
@@ -304,10 +306,144 @@ class LayerDelegate(QStyledItemDelegate):
         p.restore()
 
 
+# ---- Lightweight X11 window docking helper (pure ctypes libX11, zero external deps) ----
+class _XClientMessageData(ctypes.Union):
+    _fields_ = [("b", ctypes.c_char * 20), ("s", ctypes.c_short * 10), ("l", ctypes.c_long * 5)]
+
+
+class _XClientMessageEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("message_type", ctypes.c_ulong),
+        ("format", ctypes.c_int),
+        ("data", _XClientMessageData),
+        ("_pad", ctypes.c_long * 16),
+    ]
+
+
+class _X11Docker:
+    """Finds and flush-docks a top-level RAIL window (e.g. nt-win-systemsettings) beside a Qt wizard."""
+
+    def __init__(self) -> None:
+        self._lib: Any = None
+        if os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland" and not os.environ.get("DISPLAY"):
+            return
+        try:
+            lib = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+            lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+            lib.XOpenDisplay.restype = ctypes.c_void_p
+            lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+            lib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+            lib.XDefaultRootWindow.restype = ctypes.c_ulong
+            lib.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+            lib.XInternAtom.restype = ctypes.c_ulong
+            lib.XGetWindowProperty.argtypes = [
+                ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long, ctypes.c_long,
+                ctypes.c_int, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p),
+            ]
+            lib.XGetWindowProperty.restype = ctypes.c_int
+            lib.XFree.argtypes = [ctypes.c_void_p]
+            lib.XMoveResizeWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint]
+            lib.XRaiseWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+            lib.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
+            lib.XFlush.argtypes = [ctypes.c_void_p]
+            self._lib = lib
+        except OSError:
+            self._lib = None
+
+    def find_by_wm_class(self, target_cls: str) -> int | None:
+        if not self._lib:
+            return None
+        dpy = self._lib.XOpenDisplay(None)
+        if not dpy:
+            return None
+        try:
+            root = self._lib.XDefaultRootWindow(dpy)
+            atom_list = self._lib.XInternAtom(dpy, b"_NET_CLIENT_LIST", 0)
+            atom_class = self._lib.XInternAtom(dpy, b"WM_CLASS", 0)
+            at, af, ni, ba = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
+            prop = ctypes.c_void_p()
+            if (
+                self._lib.XGetWindowProperty(
+                    dpy, root, atom_list, 0, 4096, 0, 0,
+                    ctypes.byref(at), ctypes.byref(af), ctypes.byref(ni), ctypes.byref(ba), ctypes.byref(prop),
+                ) != 0
+                or not prop.value
+            ):
+                return None
+            try:
+                wids = list((ctypes.c_ulong * ni.value).from_address(prop.value))
+            finally:
+                self._lib.XFree(prop)
+            needle = target_cls.lower().encode("utf-8")
+            for wid in reversed(wids):
+                at2, af2, ni2, ba2 = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
+                p2 = ctypes.c_void_p()
+                if (
+                    self._lib.XGetWindowProperty(
+                        dpy, wid, atom_class, 0, 256, 0, 0,
+                        ctypes.byref(at2), ctypes.byref(af2), ctypes.byref(ni2), ctypes.byref(ba2), ctypes.byref(p2),
+                    ) == 0
+                    and p2.value
+                ):
+                    try:
+                        parts = [x for x in ctypes.string_at(p2.value, ni2.value).lower().split(b"\x00") if x]
+                        if needle in parts:
+                            return int(wid)
+                    finally:
+                        self._lib.XFree(p2)
+            return None
+        finally:
+            self._lib.XCloseDisplay(dpy)
+
+    def move_resize(self, xid: int, x: int, y: int, w: int, h: int, raise_win: bool = False) -> bool:
+        if not self._lib or not xid or w < 100 or h < 100:
+            return False
+        dpy = self._lib.XOpenDisplay(None)
+        if not dpy:
+            return False
+        try:
+            root = self._lib.XDefaultRootWindow(dpy)
+            atom_mr = self._lib.XInternAtom(dpy, b"_NET_MOVERESIZE_WINDOW", 0)
+            ev = _XClientMessageEvent()
+            ev.type = 33  # ClientMessage
+            ev.send_event = 1
+            ev.display = dpy
+            ev.window = xid
+            ev.message_type = atom_mr
+            ev.format = 32
+            # NorthWestGravity (1) | X(8) | Y(9) | W(10) | H(11) | Source=Pager(2<<12)
+            ev.data.l[0] = 1 | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (2 << 12)
+            ev.data.l[1] = int(x)
+            ev.data.l[2] = int(y)
+            ev.data.l[3] = int(w)
+            ev.data.l[4] = int(h)
+            mask = (1 << 19) | (1 << 20)  # SubstructureNotifyMask | SubstructureRedirectMask
+            self._lib.XSendEvent(dpy, root, 0, mask, ctypes.byref(ev))
+            self._lib.XMoveResizeWindow(dpy, xid, int(x), int(y), int(w), int(h))
+            if raise_win:
+                self._lib.XRaiseWindow(dpy, xid)
+            self._lib.XFlush(dpy)
+            return True
+        finally:
+            self._lib.XCloseDisplay(dpy)
+
+
+_X11_DOCKER = _X11Docker()
+
+
 class BrowserDefaultWizardDialog(QDialog):
     """Para-Automated wizard: deep-links Windows Default Apps straight to NTSeamlessBrowser
-    over RAIL, polls UserChoice in the background, and auto-closes Windows Settings once done.
+    over RAIL, flush-docks the Windows Settings window right beside the wizard so they move
+    and close as one seamless unit, polls UserChoice in the background, and auto-closes once done.
     """
+
+    DOCK_RIGHT_WIDTH = 840
 
     def __init__(
         self,
@@ -326,21 +462,24 @@ class BrowserDefaultWizardDialog(QDialog):
         self.cursor_park = cursor_park
         self._busy = False
         self._finished = False
+        self._positioned = False
+        self._docked_xid: int | None = None
+        self._dock_attempts = 0
         self._threads: list[QThread] = []
 
         self.setWindowTitle(f"設定 Linux 預設瀏覽器 — {bottle_name}")
-        self.setMinimumWidth(520)
+        self.setMinimumSize(440, 560)
+        self.resize(460, 600)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 18)
-        lay.setSpacing(10)
+        lay.setSpacing(12)
 
         lay.addWidget(label("將 Windows 網頁連結全部交給 Linux 瀏覽器開啟", bold=True, px=16, wrap=True))
         lay.addWidget(
             label(
-                "因 Windows 11 24H2 UCPD 安全機制禁止背景直接覆寫 http/https 雜湊，"
-                "我們會直接將「NTSeamlessBrowser」設定頁投影出來，你只需點 1 下「設為預設值 (Set default)」，"
-                "精靈偵測生效後會自動關閉設定視窗。",
+                "右側會直接貼齊顯示 Windows 的「NTSeamlessBrowser」預設應用程式頁。\n"
+                "請在右側視窗最上方點一下「設為預設值 (Set default)」，偵測生效後會自動關閉設定視窗。",
                 "muted",
                 13,
                 wrap=True,
@@ -350,17 +489,18 @@ class BrowserDefaultWizardDialog(QDialog):
         card = QFrame()
         card.setObjectName("panel")
         cl = QVBoxLayout(card)
-        cl.setContentsMargins(14, 12, 14, 12)
-        cl.setSpacing(8)
+        cl.setContentsMargins(14, 14, 14, 14)
+        cl.setSpacing(10)
         self.lbl_s1 = label("⏳ 1. 註冊 NTSeamlessBrowser 與 DISM 預設關聯...", "muted", 13, wrap=True)
-        self.lbl_s2 = label("○  2. 透過 RAIL 投影 Windows 預設應用程式頁面", "muted", 13, wrap=True)
-        self.lbl_s3 = label("○  3. 在投影視窗最上方點一下「設為預設值 (Set default)」", "muted", 13, wrap=True)
+        self.lbl_s2 = label("○  2. 透過 RAIL 投影並貼齊右側 Windows 設定視窗", "muted", 13, wrap=True)
+        self.lbl_s3 = label("○  3. 在右側視窗最上方點一下「設為預設值 (Set default)」", "muted", 13, wrap=True)
         self.lbl_cur = label("", "muted", 12, wrap=True, copy=True)
         for w in (self.lbl_s1, self.lbl_s2, self.lbl_s3, self.lbl_cur):
             cl.addWidget(w)
         lay.addWidget(card)
+        lay.addStretch(1)
 
-        self.btn_reopen = button("重新投影設定頁", self._start_step, tip="若不小心關掉 Windows 設定視窗，可重新開啟")
+        self.btn_reopen = button("重新投影 / 對齊", self._start_step, tip="重新投影或將右側 Windows 設定視窗貼齊回來")
         self.btn_test = button("測試開啟網頁", self._test_url, tip="從 Windows Shell 開啟 https://github.com/PenguinTruck 驗證轉送到 Linux 瀏覽器")
         self.btn_test.setEnabled(False)
         self.btn_close = button("關閉", self.accept, "primary")
@@ -370,7 +510,68 @@ class BrowserDefaultWizardDialog(QDialog):
         self._poll_timer.setInterval(1000)
         self._poll_timer.timeout.connect(self._poll_once)
 
+        self._dock_find_timer = QTimer(self)
+        self._dock_find_timer.setInterval(150)
+        self._dock_find_timer.timeout.connect(self._try_attach_settings_window)
+
+        self._dock_sync_timer = QTimer(self)
+        self._dock_sync_timer.setSingleShot(True)
+        self._dock_sync_timer.setInterval(35)
+        self._dock_sync_timer.timeout.connect(self._sync_dock_position)
+
         QTimer.singleShot(120, self._start_step)
+
+    def showEvent(self, ev: Any) -> None:
+        super().showEvent(ev)
+        if not self._positioned:
+            self._positioned = True
+            scr = self.screen() or QApplication.primaryScreen()
+            if scr:
+                ag = scr.availableGeometry()
+                total_w = self.width() + self.DOCK_RIGHT_WIDTH
+                x = max(ag.left() + 16, ag.left() + (ag.width() - total_w) // 2)
+                y = max(ag.top() + 24, ag.top() + (ag.height() - self.height()) // 2)
+                self.move(x, y)
+
+    def moveEvent(self, ev: Any) -> None:
+        super().moveEvent(ev)
+        if self._docked_xid and not self._finished:
+            self._dock_sync_timer.start()
+
+    def resizeEvent(self, ev: Any) -> None:
+        super().resizeEvent(ev)
+        if self._docked_xid and not self._finished:
+            self._dock_sync_timer.start()
+
+    def _dock_target_rect(self) -> tuple[int, int, int, int]:
+        fg = self.frameGeometry()
+        scr = self.screen() or QApplication.primaryScreen()
+        ag = scr.availableGeometry() if scr else QRect(0, 0, 1920, 1080)
+        sx = fg.right() + 1
+        sy = fg.top()
+        avail_w = max(520, ag.right() - sx - 8)
+        sw = min(self.DOCK_RIGHT_WIDTH, avail_w)
+        sh = max(500, fg.height())
+        return sx, sy, sw, sh
+
+    def _sync_dock_position(self, raise_win: bool = False) -> None:
+        if not self._docked_xid or self._finished:
+            return
+        x, y, w, h = self._dock_target_rect()
+        _X11_DOCKER.move_resize(self._docked_xid, x, y, w, h, raise_win=raise_win)
+
+    def _try_attach_settings_window(self) -> None:
+        self._dock_attempts += 1
+        xid = _X11_DOCKER.find_by_wm_class("nt-win-systemsettings")
+        if xid:
+            self._docked_xid = xid
+            self._dock_find_timer.stop()
+            self._sync_dock_position(raise_win=True)
+            # Re-snap once after 450ms in case RAIL restores cached window geometry right after first map
+            QTimer.singleShot(450, lambda: self._sync_dock_position(raise_win=False))
+            self.lbl_s2.setText("✓  2. 已投影並貼齊右側 Windows 設定視窗（NTSeamlessBrowser）")
+        elif self._dock_attempts >= 80:  # ~12s
+            self._dock_find_timer.stop()
 
     def _spawn(self, fn: Callable[..., Any], on_done: Callable[[Any], None], on_err: Callable[[str], None]) -> None:
         th = QThread(self)
@@ -397,10 +598,12 @@ class BrowserDefaultWizardDialog(QDialog):
         self._busy = True
         self._finished = False
         self._poll_timer.stop()
+        self._dock_find_timer.stop()
+        self._dock_attempts = 0
         self.btn_reopen.setEnabled(False)
         self.lbl_s1.setText("⏳ 1. 註冊 NTSeamlessBrowser 與 DISM 預設關聯...")
-        self.lbl_s2.setText("○  2. 透過 RAIL 投影 Windows 預設應用程式頁面")
-        self.lbl_s3.setText("○  3. 在投影視窗最上方點一下「設為預設值 (Set default)」")
+        self.lbl_s2.setText("○  2. 透過 RAIL 投影並貼齊右側 Windows 設定視窗")
+        self.lbl_s3.setText("○  3. 在右側視窗最上方點一下「設為預設值 (Set default)」")
 
         def _work(log: Any = None) -> dict[str, Any]:
             return bk.open_default_browser_settings(
@@ -419,9 +622,10 @@ class BrowserDefaultWizardDialog(QDialog):
             if st.get("is_default"):
                 self._mark_complete(st, auto_close_settings=False)
             else:
-                self.lbl_s2.setText("✓  2. 已投影 Windows 預設應用程式頁面（NTSeamlessBrowser）")
-                self.lbl_s3.setText("👉 3. 請在投影出來的 Windows 視窗最上方點一下「設為預設值 (Set default)」...")
+                self.lbl_s2.setText("⏳ 2. 正在貼齊右側 Windows 設定視窗（NTSeamlessBrowser）...")
+                self.lbl_s3.setText("👉 3. 請在右側視窗最上方點一下「設為預設值 (Set default)」...")
                 self.lbl_cur.setText(f"目前 Windows 設定：http={st.get('http_progid') or '(未設)'} / https={st.get('https_progid') or '(未設)'}")
+                self._dock_find_timer.start()
                 self._poll_timer.start()
 
         def _err(msg: str) -> None:
@@ -456,6 +660,8 @@ class BrowserDefaultWizardDialog(QDialog):
     def _mark_complete(self, st: dict[str, Any], auto_close_settings: bool) -> None:
         self._finished = True
         self._poll_timer.stop()
+        self._dock_find_timer.stop()
+        self._docked_xid = None
         self.lbl_s2.setText("✓  2. Windows 預設應用程式設定已確認")
         self.lbl_s3.setText("✓  3. 完成！Windows 內所有 http/https 連結現在都會直接由 Linux 瀏覽器開啟")
         self.lbl_cur.setText(f"目前 Windows 設定：http={st.get('http_progid')} / https={st.get('https_progid')}")
@@ -481,9 +687,19 @@ class BrowserDefaultWizardDialog(QDialog):
 
     def closeEvent(self, ev: Any) -> None:
         self._poll_timer.stop()
+        self._dock_find_timer.stop()
+        self._dock_sync_timer.stop()
+        had_dock = self._docked_xid is not None and not self._finished
+        self._docked_xid = None
         for th in list(self._threads):
             th.quit()
             th.wait(1000)
+        if had_dock:
+            # Close the docked Windows Settings window cleanly when user cancels/closes the wizard
+            try:
+                bk.close_default_browser_settings(self.bottle_name)
+            except Exception:
+                pass
         super().closeEvent(ev)
 
 
