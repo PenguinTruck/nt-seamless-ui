@@ -1,7 +1,16 @@
-test:
-	python3 -m py_compile lsw_ui.py theme.py
+BUILD_DIR ?= build
+
+all: build
+
+build:
+	cmake -S . -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=Release
+	cmake --build $(BUILD_DIR) -j$$(nproc)
+
+test: build
+	@test -x $(BUILD_DIR)/nt-seamless-ui
+	@echo "[PASS] nt-seamless-ui built cleanly"
 
 clean:
-	rm -rf __pycache__
+	rm -rf $(BUILD_DIR)
 
-.PHONY: test clean
+.PHONY: all build test clean

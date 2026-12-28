@@ -1,0 +1,18 @@
+singleton Theme 1.0 Theme.qml
+Icon 1.0 Icon.qml
+StateBadge 1.0 StateBadge.qml
+StyledButton 1.0 StyledButton.qml
+StyledComboBox 1.0 StyledComboBox.qml
+StyledTextField 1.0 StyledTextField.qml
+StyledCheckBox 1.0 StyledCheckBox.qml
+StyledSpinBox 1.0 StyledSpinBox.qml
+ConfirmDialog 1.0 ConfirmDialog.qml
+CreateBottleDialog 1.0 CreateBottleDialog.qml
+BrowserWizardDialog 1.0 BrowserWizardDialog.qml
+Sidebar 1.0 Sidebar.qml
+DetailHeader 1.0 DetailHeader.qml
+AppsTab 1.0 AppsTab.qml
+FilesTab 1.0 FilesTab.qml
+ChangesTab 1.0 ChangesTab.qml
+RegistryTab 1.0 RegistryTab.qml
+SystemTab 1.0 SystemTab.qml

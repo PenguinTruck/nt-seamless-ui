@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
-DIR="$(cd "$(dirname "$0")" && pwd)"
-exec python3 "$DIR/lsw_ui.py" "$@"
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+BIN="$DIR/build/nt-seamless-ui"
+if [ ! -x "$BIN" ]; then
+  make -C "$DIR" build
+fi
+exec "$BIN" "$@"
