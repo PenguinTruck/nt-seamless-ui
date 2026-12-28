@@ -2,8 +2,6 @@
 """NT-Seamless Scaffold Control Center (PyQt5)."""
 from __future__ import annotations
 
-import ctypes
-import ctypes.util
 import json
 import os
 import subprocess
@@ -306,210 +304,86 @@ class LayerDelegate(QStyledItemDelegate):
         p.restore()
 
 
-# ---- Lightweight X11 window docking helper (pure ctypes libX11, zero external deps) ----
-class _XClientMessageData(ctypes.Union):
-    _fields_ = [("b", ctypes.c_char * 20), ("s", ctypes.c_short * 10), ("l", ctypes.c_long * 5)]
+class RailEmbedWidget(QWidget):
+    """Native Qt container widget that directly embeds a live NT-RAIL Windows window
+    via nt-rail-client's ctl_sock EMBED/EMBED_RESIZE/UNEMBED protocol (true X11 child
+    reparenting: 0 ms drag latency, single unified window, crisp 1:1 HiDPI sizing).
+    """
 
+    def __init__(self, bottle_name: str, wm_class: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.bottle_name = bottle_name
+        self.wm_class = wm_class
+        self._bound = False
 
-class _XClientMessageEvent(ctypes.Structure):
-    _fields_ = [
-        ("type", ctypes.c_int),
-        ("serial", ctypes.c_ulong),
-        ("send_event", ctypes.c_int),
-        ("display", ctypes.c_void_p),
-        ("window", ctypes.c_ulong),
-        ("message_type", ctypes.c_ulong),
-        ("format", ctypes.c_int),
-        ("data", _XClientMessageData),
-        ("_pad", ctypes.c_long * 16),
-    ]
+        self.setAttribute(Qt.WA_NativeWindow, True)
+        self.setAttribute(Qt.WA_DontCreateNativeAncestors, True)
+        self.setMinimumSize(540, 480)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setStyleSheet("background-color: #16181a; border: 1px solid #2b3036; border-radius: 6px;")
 
+        self._placeholder = QLabel("正在載入 Windows 預設應用程式設定頁…", self)
+        self._placeholder.setAlignment(Qt.AlignCenter)
+        self._placeholder.setStyleSheet("color: #8c96a0; border: none; background: transparent; font-size: 14px;")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self._placeholder)
 
-class _X11Docker:
-    """Finds and flush-docks a top-level RAIL window (e.g. nt-win-systemsettings) beside a Qt wizard."""
+        self._resize_timer = QTimer(self)
+        self._resize_timer.setSingleShot(True)
+        self._resize_timer.setInterval(45)
+        self._resize_timer.timeout.connect(self._send_resize)
 
-    def __init__(self) -> None:
-        self._lib: Any = None
-        if os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland" and not os.environ.get("DISPLAY"):
+    def _phys_size(self) -> tuple[int, int]:
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        w = max(200, int(round(self.width() * dpr)))
+        h = max(200, int(round(self.height() * dpr)))
+        return w, h
+
+    def bind(self) -> bool:
+        xid = int(self.winId())
+        if not xid:
+            return False
+        w, h = self._phys_size()
+        ok = bk.send_rail_ctl(self.bottle_name, f"EMBED\t{self.wm_class}\t{xid:x}\t{w}\t{h}")
+        if ok:
+            self._bound = True
+            self._placeholder.hide()
+        return ok
+
+    def _send_resize(self) -> None:
+        if not self._bound:
             return
+        xid = int(self.winId())
+        if not xid:
+            return
+        w, h = self._phys_size()
+        bk.send_rail_ctl(self.bottle_name, f"EMBED_RESIZE\t{xid:x}\t{w}\t{h}")
+
+    def resizeEvent(self, ev: Any) -> None:
+        super().resizeEvent(ev)
+        if self._bound:
+            self._resize_timer.start()
+
+    def release(self) -> None:
+        self._resize_timer.stop()
+        if not self._bound:
+            return
+        self._bound = False
         try:
-            lib = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
-            lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
-            lib.XOpenDisplay.restype = ctypes.c_void_p
-            lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
-            lib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
-            lib.XDefaultRootWindow.restype = ctypes.c_ulong
-            lib.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
-            lib.XInternAtom.restype = ctypes.c_ulong
-            lib.XGetWindowProperty.argtypes = [
-                ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long, ctypes.c_long,
-                ctypes.c_int, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int),
-                ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p),
-            ]
-            lib.XGetWindowProperty.restype = ctypes.c_int
-            lib.XFree.argtypes = [ctypes.c_void_p]
-            lib.XMoveResizeWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint]
-            lib.XRaiseWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-            lib.XGetGeometry.argtypes = [
-                ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
-                ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
-                ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
-                ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
-            ]
-            lib.XGetGeometry.restype = ctypes.c_int
-            lib.XTranslateCoordinates.argtypes = [
-                ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
-                ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
-            ]
-            lib.XTranslateCoordinates.restype = ctypes.c_int
-            lib.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
-            lib.XFlush.argtypes = [ctypes.c_void_p]
-            self._lib = lib
-        except OSError:
-            self._lib = None
-
-    def get_outer_frame_rect(self, xid: int) -> tuple[int, int, int, int] | None:
-        """Return actual physical X11 outer frame (x, y, w, h) including WM titlebar/borders (HiDPI-exact)."""
-        if not self._lib or not xid:
-            return None
-        dpy = self._lib.XOpenDisplay(None)
-        if not dpy:
-            return None
-        try:
-            root = self._lib.XDefaultRootWindow(dpy)
-            rr = ctypes.c_ulong()
-            x, y = ctypes.c_int(), ctypes.c_int()
-            w, h, bw, dep = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
-            if not self._lib.XGetGeometry(
-                dpy, xid, ctypes.byref(rr), ctypes.byref(x), ctypes.byref(y),
-                ctypes.byref(w), ctypes.byref(h), ctypes.byref(bw), ctypes.byref(dep),
-            ):
-                return None
-            rx, ry = ctypes.c_int(), ctypes.c_int()
-            ch = ctypes.c_ulong()
-            self._lib.XTranslateCoordinates(dpy, xid, root, 0, 0, ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(ch))
-            atom_fe = self._lib.XInternAtom(dpy, b"_NET_FRAME_EXTENTS", 0)
-            at, af, ni, ba = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
-            prop = ctypes.c_void_p()
-            fl = fr = ft = fb = 0
-            if (
-                self._lib.XGetWindowProperty(
-                    dpy, xid, atom_fe, 0, 4, 0, 0,
-                    ctypes.byref(at), ctypes.byref(af), ctypes.byref(ni), ctypes.byref(ba), ctypes.byref(prop),
-                ) == 0
-                and prop.value
-                and ni.value >= 4
-            ):
-                try:
-                    vals = (ctypes.c_ulong * 4).from_address(prop.value)
-                    fl, fr, ft, fb = int(vals[0]), int(vals[1]), int(vals[2]), int(vals[3])
-                finally:
-                    self._lib.XFree(prop)
-            return rx.value - fl, ry.value - ft, int(w.value) + fl + fr, int(h.value) + ft + fb
-        finally:
-            self._lib.XCloseDisplay(dpy)
-
-    def find_by_wm_class(self, target_cls: str) -> int | None:
-        if not self._lib:
-            return None
-        dpy = self._lib.XOpenDisplay(None)
-        if not dpy:
-            return None
-        try:
-            root = self._lib.XDefaultRootWindow(dpy)
-            atom_list = self._lib.XInternAtom(dpy, b"_NET_CLIENT_LIST", 0)
-            atom_class = self._lib.XInternAtom(dpy, b"WM_CLASS", 0)
-            at, af, ni, ba = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
-            prop = ctypes.c_void_p()
-            if (
-                self._lib.XGetWindowProperty(
-                    dpy, root, atom_list, 0, 4096, 0, 0,
-                    ctypes.byref(at), ctypes.byref(af), ctypes.byref(ni), ctypes.byref(ba), ctypes.byref(prop),
-                ) != 0
-                or not prop.value
-            ):
-                return None
-            try:
-                wids = list((ctypes.c_ulong * ni.value).from_address(prop.value))
-            finally:
-                self._lib.XFree(prop)
-            needle = target_cls.lower().encode("utf-8")
-            for wid in reversed(wids):
-                at2, af2, ni2, ba2 = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
-                p2 = ctypes.c_void_p()
-                if (
-                    self._lib.XGetWindowProperty(
-                        dpy, wid, atom_class, 0, 256, 0, 0,
-                        ctypes.byref(at2), ctypes.byref(af2), ctypes.byref(ni2), ctypes.byref(ba2), ctypes.byref(p2),
-                    ) == 0
-                    and p2.value
-                ):
-                    try:
-                        parts = [x for x in ctypes.string_at(p2.value, ni2.value).lower().split(b"\x00") if x]
-                        if needle in parts:
-                            return int(wid)
-                    finally:
-                        self._lib.XFree(p2)
-            return None
-        finally:
-            self._lib.XCloseDisplay(dpy)
-
-    def move_resize(self, xid: int, x: int, y: int, w: int, h: int, activate: bool = False) -> bool:
-        if not self._lib or not xid or w < 100 or h < 100:
-            return False
-        dpy = self._lib.XOpenDisplay(None)
-        if not dpy:
-            return False
-        try:
-            root = self._lib.XDefaultRootWindow(dpy)
-            mask = (1 << 19) | (1 << 20)  # SubstructureNotifyMask | SubstructureRedirectMask
-            atom_mr = self._lib.XInternAtom(dpy, b"_NET_MOVERESIZE_WINDOW", 0)
-            ev = _XClientMessageEvent()
-            ev.type = 33  # ClientMessage
-            ev.send_event = 1
-            ev.display = dpy
-            ev.window = xid
-            ev.message_type = atom_mr
-            ev.format = 32
-            # NorthWestGravity (1) | X(8) | Y(9) | W(10) | H(11) | Source=Pager(2<<12)
-            ev.data.l[0] = 1 | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (2 << 12)
-            ev.data.l[1] = int(x)
-            ev.data.l[2] = int(y)
-            ev.data.l[3] = int(w)
-            ev.data.l[4] = int(h)
-            self._lib.XSendEvent(dpy, root, 0, mask, ctypes.byref(ev))
-            self._lib.XMoveResizeWindow(dpy, xid, int(x), int(y), int(w), int(h))
-            if activate:
-                # EWMH _NET_ACTIVE_WINDOW (source=2 pager) reliably raises above maximized host windows in KWin/Mutter
-                atom_act = self._lib.XInternAtom(dpy, b"_NET_ACTIVE_WINDOW", 0)
-                act = _XClientMessageEvent()
-                act.type = 33
-                act.send_event = 1
-                act.display = dpy
-                act.window = xid
-                act.message_type = atom_act
-                act.format = 32
-                act.data.l[0] = 2  # source = pager
-                act.data.l[1] = 0
-                act.data.l[2] = 0
-                self._lib.XSendEvent(dpy, root, 0, mask, ctypes.byref(act))
-                self._lib.XRaiseWindow(dpy, xid)
-            self._lib.XFlush(dpy)
-            return True
-        finally:
-            self._lib.XCloseDisplay(dpy)
-
-
-_X11_DOCKER = _X11Docker()
+            xid = int(self.winId())
+            if xid:
+                bk.send_rail_ctl(self.bottle_name, f"UNEMBED\t{xid:x}")
+        except Exception:
+            pass
+        self._placeholder.show()
 
 
 class BrowserDefaultWizardDialog(QDialog):
-    """Para-Automated wizard: deep-links Windows Default Apps straight to NTSeamlessBrowser
-    over RAIL, flush-docks the Windows Settings window right beside the wizard so they move
-    and close as one seamless unit, polls UserChoice in the background, and auto-closes once done.
+    """Single-window Para-Automated wizard: left pane shows live steps and controls,
+    right pane natively embeds the live Windows Settings RAIL window as a Qt widget
+    (zero drag lag, zero second window).
     """
-
-    DOCK_RIGHT_WIDTH_LOGICAL = 680
 
     def __init__(
         self,
@@ -518,37 +392,38 @@ class BrowserDefaultWizardDialog(QDialog):
         use_shm: bool,
         use_vsock_video: bool,
         cursor_park: str,
-        anchor_screen: Any = None,
+        parent: QWidget | None = None,
     ):
-        # Independent top-level dialog (parent=None) so dragging/clicking the wizard never pulls
-        # a maximized lsw-ui main window up over the docked Windows Settings RAIL window.
-        super().__init__(None)
+        super().__init__(parent)
         self.bottle_name = bottle_name
         self.gpu = gpu
         self.use_shm = use_shm
         self.use_vsock_video = use_vsock_video
         self.cursor_park = cursor_park
-        self._anchor_screen = anchor_screen
         self._busy = False
         self._finished = False
-        self._positioned = False
-        self._docked_xid: int | None = None
-        self._dock_attempts = 0
+        self._bind_attempts = 0
         self._threads: list[QThread] = []
 
         self.setWindowTitle(f"設定 Linux 預設瀏覽器 — {bottle_name}")
-        self.setMinimumSize(400, 500)
-        self.resize(420, 540)
+        self.setMinimumSize(960, 560)
+        self.resize(1120, 620)
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 18, 20, 18)
+        root_lay = QHBoxLayout(self)
+        root_lay.setContentsMargins(16, 16, 16, 16)
+        root_lay.setSpacing(14)
+
+        left_box = QWidget()
+        left_box.setFixedWidth(380)
+        lay = QVBoxLayout(left_box)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
 
         lay.addWidget(label("將 Windows 網頁連結全部交給 Linux 瀏覽器開啟", bold=True, px=16, wrap=True))
         lay.addWidget(
             label(
-                "右側會直接貼齊顯示 Windows 的「NTSeamlessBrowser」預設應用程式頁。\n"
-                "請在右側視窗最上方點一下「設為預設值 (Set default)」，偵測生效後會自動關閉設定視窗。",
+                "右側直接嵌入了 Windows 的「NTSeamlessBrowser」預設應用程式頁面。\n"
+                "請在右側最上方點一下「設為預設值 (Set default)」，精靈偵測生效後會自動完成收尾。",
                 "muted",
                 13,
                 wrap=True,
@@ -561,104 +436,41 @@ class BrowserDefaultWizardDialog(QDialog):
         cl.setContentsMargins(14, 14, 14, 14)
         cl.setSpacing(10)
         self.lbl_s1 = label("⏳ 1. 註冊 NTSeamlessBrowser 與 DISM 預設關聯...", "muted", 13, wrap=True)
-        self.lbl_s2 = label("○  2. 透過 RAIL 投影並貼齊右側 Windows 設定視窗", "muted", 13, wrap=True)
-        self.lbl_s3 = label("○  3. 在右側視窗最上方點一下「設為預設值 (Set default)」", "muted", 13, wrap=True)
+        self.lbl_s2 = label("○  2. 將 Windows 設定頁嵌入右側區域", "muted", 13, wrap=True)
+        self.lbl_s3 = label("○  3. 在右側最上方點一下「設為預設值 (Set default)」", "muted", 13, wrap=True)
         self.lbl_cur = label("", "muted", 12, wrap=True, copy=True)
         for w in (self.lbl_s1, self.lbl_s2, self.lbl_s3, self.lbl_cur):
             cl.addWidget(w)
         lay.addWidget(card)
         lay.addStretch(1)
 
-        self.btn_reopen = button("重新投影 / 對齊", self._start_step, tip="重新投影或將右側 Windows 設定視窗貼齊回來")
+        self.btn_reopen = button("重新嵌入", self._start_step, tip="重新開啟並嵌入 Windows 預設應用程式頁面")
         self.btn_test = button("測試開啟網頁", self._test_url, tip="從 Windows Shell 開啟 https://github.com/PenguinTruck 驗證轉送到 Linux 瀏覽器")
         self.btn_test.setEnabled(False)
         self.btn_close = button("關閉", self.accept, "primary")
         lay.addLayout(row(self.btn_reopen, self.btn_test, self.btn_close, gap=8))
 
+        self.embed_view = RailEmbedWidget(bottle_name, "nt-win-systemsettings", self)
+        root_lay.addWidget(left_box, 0)
+        root_lay.addWidget(self.embed_view, 1)
+
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(1000)
         self._poll_timer.timeout.connect(self._poll_once)
 
-        self._dock_find_timer = QTimer(self)
-        self._dock_find_timer.setInterval(150)
-        self._dock_find_timer.timeout.connect(self._try_attach_settings_window)
+        self._bind_timer = QTimer(self)
+        self._bind_timer.setInterval(250)
+        self._bind_timer.timeout.connect(self._try_bind_embed)
 
-        self._dock_sync_timer = QTimer(self)
-        self._dock_sync_timer.setSingleShot(True)
-        self._dock_sync_timer.setInterval(35)
-        self._dock_sync_timer.timeout.connect(self._sync_dock_position)
+        QTimer.singleShot(150, self._start_step)
 
-        QTimer.singleShot(120, self._start_step)
-
-    def showEvent(self, ev: Any) -> None:
-        super().showEvent(ev)
-        if not self._positioned:
-            self._positioned = True
-            scr = self._anchor_screen or self.screen() or QApplication.primaryScreen()
-            if scr:
-                ag = scr.availableGeometry()
-                total_w = self.width() + self.DOCK_RIGHT_WIDTH_LOGICAL
-                x = max(ag.left() + 12, ag.left() + (ag.width() - total_w) // 2)
-                y = max(ag.top() + 20, ag.top() + (ag.height() - self.height()) // 2)
-                self.move(x, y)
-
-    def moveEvent(self, ev: Any) -> None:
-        super().moveEvent(ev)
-        if self._docked_xid and not self._finished:
-            self._dock_sync_timer.start()
-
-    def resizeEvent(self, ev: Any) -> None:
-        super().resizeEvent(ev)
-        if self._docked_xid and not self._finished:
-            self._dock_sync_timer.start()
-
-    def _dock_target_rect(self) -> tuple[int, int, int, int]:
-        # Query actual physical X11 outer frame of this wizard so HiDPI scaling (1.25x/1.375x/1.5x/2x)
-        # and WM titlebar extents align pixel-for-pixel with the docked RAIL window.
-        dpr = float(self.devicePixelRatioF() or 1.0)
-        scr = self.screen() or self._anchor_screen or QApplication.primaryScreen()
-        ag = scr.availableGeometry() if scr else QRect(0, 0, 1920, 1080)
-        scr_geo = scr.geometry() if scr else QRect(0, 0, 1920, 1080)
-        # Convert Qt logical screen right edge to physical X11 pixels
-        mon_right_px = int(round((scr_geo.left() + scr_geo.width()) * dpr)) if scr_geo.left() == 0 else int(round(ag.left() + ag.width() * dpr))
-        outer = _X11_DOCKER.get_outer_frame_rect(int(self.winId()))
-        if outer:
-            fx, fy, fw, fh = outer
-            sx = fx + fw
-            sy = fy
-            sh = max(500, fh)
-            # Infer physical monitor right edge cleanly from wizard's actual physical X coordinate
-            phys_mon_w = int(round(scr_geo.width() * dpr))
-            mon_idx = max(0, fx // max(1, phys_mon_w))
-            mon_right_px = (mon_idx + 1) * phys_mon_w
-        else:
-            fg = self.frameGeometry()
-            sx = int(round((fg.right() + 1) * dpr))
-            sy = int(round(fg.top() * dpr))
-            sh = max(500, int(round(fg.height() * dpr)))
-        want_w = int(round(self.DOCK_RIGHT_WIDTH_LOGICAL * dpr))
-        avail_w = max(560, mon_right_px - sx - 12)
-        sw = min(want_w, avail_w)
-        return sx, sy, sw, sh
-
-    def _sync_dock_position(self, activate: bool = False) -> None:
-        if not self._docked_xid or self._finished:
-            return
-        x, y, w, h = self._dock_target_rect()
-        _X11_DOCKER.move_resize(self._docked_xid, x, y, w, h, activate=activate)
-
-    def _try_attach_settings_window(self) -> None:
-        self._dock_attempts += 1
-        xid = _X11_DOCKER.find_by_wm_class("nt-win-systemsettings")
-        if xid:
-            self._docked_xid = xid
-            self._dock_find_timer.stop()
-            self._sync_dock_position(activate=True)
-            # Re-snap + re-activate once after 450ms in case RAIL restores cached geometry on map
-            QTimer.singleShot(450, lambda: self._sync_dock_position(activate=True))
-            self.lbl_s2.setText("✓  2. 已投影並貼齊右側 Windows 設定視窗（NTSeamlessBrowser）")
-        elif self._dock_attempts >= 80:  # ~12s
-            self._dock_find_timer.stop()
+    def _try_bind_embed(self) -> None:
+        self._bind_attempts += 1
+        if self.embed_view.bind():
+            self._bind_timer.stop()
+            self.lbl_s2.setText("✓  2. 已將 Windows 設定頁直接嵌入右側區域")
+        elif self._bind_attempts >= 32:  # ~8s
+            self._bind_timer.stop()
 
     def _spawn(self, fn: Callable[..., Any], on_done: Callable[[Any], None], on_err: Callable[[str], None]) -> None:
         th = QThread(self)
@@ -685,12 +497,16 @@ class BrowserDefaultWizardDialog(QDialog):
         self._busy = True
         self._finished = False
         self._poll_timer.stop()
-        self._dock_find_timer.stop()
-        self._dock_attempts = 0
+        self._bind_timer.stop()
+        self._bind_attempts = 0
         self.btn_reopen.setEnabled(False)
         self.lbl_s1.setText("⏳ 1. 註冊 NTSeamlessBrowser 與 DISM 預設關聯...")
-        self.lbl_s2.setText("○  2. 透過 RAIL 投影並貼齊右側 Windows 設定視窗")
-        self.lbl_s3.setText("○  3. 在右側視窗最上方點一下「設為預設值 (Set default)」")
+        self.lbl_s2.setText("○  2. 將 Windows 設定頁嵌入右側區域")
+        self.lbl_s3.setText("○  3. 在右側最上方點一下「設為預設值 (Set default)」")
+
+        # Register embed target BEFORE launching Windows Settings so nt-rail reparents
+        # it straight into our Qt widget before first map (zero desktop flash!).
+        bound_early = self.embed_view.bind()
 
         def _work(log: Any = None) -> dict[str, Any]:
             return bk.open_default_browser_settings(
@@ -709,10 +525,13 @@ class BrowserDefaultWizardDialog(QDialog):
             if st.get("is_default"):
                 self._mark_complete(st, auto_close_settings=False)
             else:
-                self.lbl_s2.setText("⏳ 2. 正在貼齊右側 Windows 設定視窗（NTSeamlessBrowser）...")
-                self.lbl_s3.setText("👉 3. 請在右側視窗最上方點一下「設為預設值 (Set default)」...")
+                if bound_early or self.embed_view.bind():
+                    self.lbl_s2.setText("✓  2. 已將 Windows 設定頁直接嵌入右側區域")
+                else:
+                    self.lbl_s2.setText("⏳ 2. 等待 RAIL 連線並嵌入右側區域...")
+                    self._bind_timer.start()
+                self.lbl_s3.setText("👉 3. 請在右側最上方點一下「設為預設值 (Set default)」...")
                 self.lbl_cur.setText(f"目前 Windows 設定：http={st.get('http_progid') or '(未設)'} / https={st.get('https_progid') or '(未設)'}")
-                self._dock_find_timer.start()
                 self._poll_timer.start()
 
         def _err(msg: str) -> None:
@@ -747,8 +566,9 @@ class BrowserDefaultWizardDialog(QDialog):
     def _mark_complete(self, st: dict[str, Any], auto_close_settings: bool) -> None:
         self._finished = True
         self._poll_timer.stop()
-        self._dock_find_timer.stop()
-        self._docked_xid = None
+        self._bind_timer.stop()
+        self.embed_view.release()
+        self.embed_view._placeholder.setText("✓ 設定完成！所有 Windows 網頁連結現在都會由 Linux 瀏覽器開啟。")
         self.lbl_s2.setText("✓  2. Windows 預設應用程式設定已確認")
         self.lbl_s3.setText("✓  3. 完成！Windows 內所有 http/https 連結現在都會直接由 Linux 瀏覽器開啟")
         self.lbl_cur.setText(f"目前 Windows 設定：http={st.get('http_progid')} / https={st.get('https_progid')}")
@@ -774,15 +594,13 @@ class BrowserDefaultWizardDialog(QDialog):
 
     def closeEvent(self, ev: Any) -> None:
         self._poll_timer.stop()
-        self._dock_find_timer.stop()
-        self._dock_sync_timer.stop()
-        had_dock = self._docked_xid is not None and not self._finished
-        self._docked_xid = None
+        self._bind_timer.stop()
+        was_active = self.embed_view._bound and not self._finished
+        self.embed_view.release()
         for th in list(self._threads):
             th.quit()
             th.wait(1000)
-        if had_dock:
-            # Close the docked Windows Settings window cleanly when user cancels/closes the wizard
+        if was_active:
             try:
                 bk.close_default_browser_settings(self.bottle_name)
             except Exception:
@@ -1893,24 +1711,15 @@ class MainWindow(QMainWindow):
         b = self._current_bottle()
         if not b or b.state != "running":
             return
-        old = getattr(self, "_browser_wizard", None)
-        if old is not None:
-            try:
-                old.close()
-            except Exception:
-                pass
         dlg = BrowserDefaultWizardDialog(
             b.name,
             gpu=self.cb_gpu.currentData() or "nvidia",
             use_shm=self.chk_rail_shm.isChecked(),
             use_vsock_video=self.chk_rail_vsock.isChecked(),
             cursor_park=self.cb_cursor_park.currentData() or "monitor",
-            anchor_screen=self.screen(),
+            parent=self,
         )
-        self._browser_wizard = dlg
-        dlg.show()
-        dlg.raise_()
-        dlg.activateWindow()
+        dlg.exec_()
 
     def _act_browser_test(self) -> None:
         b = self._current_bottle()
