@@ -395,6 +395,7 @@ class BrowserDefaultWizardDialog(QDialog):
         use_shm: bool,
         use_vsock_video: bool,
         cursor_park: str,
+        rdp_transport: str = "auto",
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -403,6 +404,7 @@ class BrowserDefaultWizardDialog(QDialog):
         self.use_shm = use_shm
         self.use_vsock_video = use_vsock_video
         self.cursor_park = cursor_park
+        self.rdp_transport = rdp_transport
         self._busy = False
         self._finished = False
         self._closed = False
@@ -529,6 +531,7 @@ class BrowserDefaultWizardDialog(QDialog):
                 use_shm=self.use_shm,
                 use_vsock_video=self.use_vsock_video,
                 cursor_park=self.cursor_park,
+                rdp_transport=self.rdp_transport,
                 log=log,
             )
 
@@ -600,6 +603,7 @@ class BrowserDefaultWizardDialog(QDialog):
                 use_shm=self.use_shm,
                 use_vsock_video=self.use_vsock_video,
                 cursor_park=self.cursor_park,
+                rdp_transport=self.rdp_transport,
                 log=log,
             ),
             lambda _: self.btn_test.setEnabled(True),
@@ -1007,6 +1011,14 @@ class MainWindow(QMainWindow):
         self.cb_cursor_park.addItem("關閉（原生 RDP・最純淨降級）", "none")
         self.cb_cursor_park.setToolTip("KWin 接管拖曳或滑鼠離開 Windows 視窗時的游標停放方式（對應 --cursor-park）")
         lay.addLayout(row(label("游標停放模式", "muted", 13), self.cb_cursor_park, gap=10))
+
+        self.cb_rdp_transport = QComboBox()
+        self.cb_rdp_transport.addItem("自動（優先 RAIL AF_VSOCK 本機轉發，無則降級 TCP RDP）", "auto")
+        self.cb_rdp_transport.addItem("RAIL 模式（AF_VSOCK 共享通道轉 Win 127.0.0.1・不過網卡）", "vsock")
+        self.cb_rdp_transport.addItem("RDP 模式（傳統 TCP 直連 VM IP:3389・純淨降級）", "tcp")
+        self.cb_rdp_transport.setToolTip("選擇無縫視窗的底層傳輸通道：AF_VSOCK 本機轉發（抗休眠、可無網卡）或傳統 TCP RDP")
+        self.btn_rail_reconnect = button("套用並重連", self._act_reconnect_rail, tip="以目前畫面傳輸設定無縫重連 RAIL（保留已開啟的 Windows 視窗）")
+        lay.addLayout(row(label("連線模式", "muted", 13), self.cb_rdp_transport, self.btn_rail_reconnect, gap=10))
 
         self._section(lay, "Linux 瀏覽器整合 (URL 轉送)", "讓 Windows 內所有 http/https/mailto 連結透過 AF_VSOCK 直接由 Linux 預設瀏覽器開啟。")
         self.btn_browser_wizard = button(
@@ -1591,6 +1603,7 @@ class MainWindow(QMainWindow):
 
         # Low-latency IVSHMEM audio status
         self._update_audio_panel(b, is_run)
+        self.btn_rail_reconnect.setEnabled(is_run)
         self.btn_browser_wizard.setEnabled(is_run)
         self.btn_browser_test.setEnabled(is_run)
 
@@ -1783,6 +1796,22 @@ class MainWindow(QMainWindow):
             return
         self._run_bg(f"停止音訊同步 ({b.name})", bk.stop_audio_host, b.name)
 
+    def _act_reconnect_rail(self) -> None:
+        b = self._current_bottle()
+        if not b or b.state != "running":
+            return
+        tr = self.cb_rdp_transport.currentData() or "auto"
+        self._run_bg(
+            f"無縫重連畫面傳輸 ({tr})",
+            bk.reconnect_rail_transport,
+            b.name,
+            gpu=self.cb_gpu.currentData() or "nvidia",
+            use_shm=self.chk_rail_shm.isChecked(),
+            use_vsock_video=self.chk_rail_vsock.isChecked(),
+            cursor_park=self.cb_cursor_park.currentData() or "monitor",
+            rdp_transport=tr,
+        )
+
     def _act_browser_wizard(self) -> None:
         b = self._current_bottle()
         if not b or b.state != "running":
@@ -1793,6 +1822,7 @@ class MainWindow(QMainWindow):
             use_shm=self.chk_rail_shm.isChecked(),
             use_vsock_video=self.chk_rail_vsock.isChecked(),
             cursor_park=self.cb_cursor_park.currentData() or "monitor",
+            rdp_transport=self.cb_rdp_transport.currentData() or "auto",
             parent=self,
         )
         dlg.exec_()
@@ -1809,6 +1839,7 @@ class MainWindow(QMainWindow):
             use_shm=self.chk_rail_shm.isChecked(),
             use_vsock_video=self.chk_rail_vsock.isChecked(),
             cursor_park=self.cb_cursor_park.currentData() or "monitor",
+            rdp_transport=self.cb_rdp_transport.currentData() or "auto",
         )
 
     def _act_switch_runner(self) -> None:
@@ -1843,6 +1874,7 @@ class MainWindow(QMainWindow):
             use_shm=self.chk_rail_shm.isChecked(),
             use_vsock_video=self.chk_rail_vsock.isChecked(),
             cursor_park=self.cb_cursor_park.currentData() or "monitor",
+            rdp_transport=self.cb_rdp_transport.currentData() or "auto",
         )
 
     # ---- Registry Inspector Actions ----
