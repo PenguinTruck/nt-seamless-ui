@@ -450,7 +450,7 @@ class BrowserDefaultWizardDialog(QDialog):
         self.btn_close = button("關閉", self.accept, "primary")
         lay.addLayout(row(self.btn_reopen, self.btn_test, self.btn_close, gap=8))
 
-        self.embed_view = RailEmbedWidget(bottle_name, "nt-win-systemsettings", self)
+        self.embed_view = RailEmbedWidget(bottle_name, "nt-win-systemsettings|Settings|設定", self)
         root_lay.addWidget(left_box, 0)
         root_lay.addWidget(self.embed_view, 1)
 
