@@ -612,7 +612,7 @@ ApplicationWindow {
                                         pin_mode: pinMode
                                     })
                                 }
-                                onAuthorizeSliceClicked: win.runAction("授權系統排程權重", "authorize_audio_rt", { name: win.currentBottle ? win.currentBottle.name : "" })
+                                onAuthorizeSliceClicked: win.runAction("授權系統排程權重", "authorize_cpu_slice", { name: win.currentBottle ? win.currentBottle.name : "" })
                                 onDeployAgentsClicked: win.runAction("部署 Windows 端元件", "deploy_shm_and_gpu_agents", { name: win.currentBottle.name })
                                 onPickBaseClicked: {
                                     var p = Backend.pickOpenFile("選擇新的 Windows Base qcow2", "", "QCOW2 (*.qcow2)")
