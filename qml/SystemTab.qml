@@ -11,6 +11,7 @@ ScrollView {
     property string _lastCpuTuneSig: ""
 
     signal applyCpuTuneClicked(int shares, string pinMode)
+    signal authorizeSliceClicked()
     signal deployAgentsClicked()
     signal pickBaseClicked()
     signal swapClicked(var subargs)
@@ -182,11 +183,27 @@ ScrollView {
                 text: {
                     var ct = scroll.cpuTune || {}
                     var sh = ct.cpu_shares !== undefined ? ct.cpu_shares : "-"
+                    var sl = (ct.cgroup_v2 && ct.slice_weight !== undefined && ct.slice_weight !== null)
+                        ? ("（machine.slice " + ct.slice_weight + (ct.user_slice_weight ? (" vs Linux " + ct.user_slice_weight) : "") + "）")
+                        : ""
                     var pm = ct.pin_mode === "pcores" ? ("偏好 P 核池 (" + (ct.p_cpuset || "-") + ")") : ("全部核心 (" + (ct.all_cpuset || "-") + ")")
                     var hyb = ct.is_hybrid
                         ? (" · 偵測到大小核 (P 核 " + ct.p_cpuset + " / E 核 " + ct.e_cpuset + ")")
                         : (ct.total_cpus ? (" · " + ct.total_cpus + " 執行緒") : "")
-                    return "目前：排程權重 " + sh + " · 核心池 " + pm + hyb + "（開機運作中即可即時套用，免重開機）"
+                    return "目前：排程權重 " + sh + sl + " · 核心池 " + pm + hyb + "（開機運作中即可即時套用，免重開機）"
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                visible: Boolean(scroll.cpuTune && scroll.cpuTune.cgroup_v2 && scroll.cpuTune.slice_synced === false)
+                font.family: Theme.sansFont
+                font.pixelSize: 12
+                color: Theme.warn
+                text: {
+                    var ct = scroll.cpuTune || {}
+                    return "注意：系統 machine.slice 權重目前為 " + (ct.slice_weight || "?")
+                           + "（與 Linux 程式 " + (ct.user_slice_weight || 100) + " 平級），請點下方「授權系統排程權重」一次，之後切換排程權重就會同步對 Linux 負載生效。"
                 }
             }
             ColumnLayout {
@@ -234,6 +251,12 @@ ScrollView {
                                      ? pModel[cbCpuPin.currentIndex].value : "auto"
                             scroll.applyCpuTuneClicked(sh, pm)
                         }
+                    }
+                    StyledButton {
+                        text: "授權系統排程權重"
+                        visible: Boolean(scroll.cpuTune && scroll.cpuTune.cgroup_v2 && scroll.cpuTune.slice_synced === false)
+                        enabled: !scroll.busy
+                        onClicked: scroll.authorizeSliceClicked()
                     }
                 }
             }
