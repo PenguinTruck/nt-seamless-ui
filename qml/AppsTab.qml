@@ -69,8 +69,8 @@ ScrollView {
 
     property string _lastAudioPrefSig: ""
     property var hdaTargetModel: [
-        { label: "跟隨系統預設（自動接 Viper4Linux / 預設輸出）", value: "auto" },
-        { label: "直連實體硬體（繞過 Viper4Linux・最低延遲）", value: "physical" }
+        { label: "跟隨系統預設（自動接系統音效 / DSP 輸出）", value: "auto" },
+        { label: "直連實體硬體（繞過系統混音與 DSP・最低延遲）", value: "physical" }
     ]
     readonly property string selectedAudioEngine: (cbAudioEngine.currentIndex >= 0 && cbAudioEngine.currentIndex < cbAudioEngine.model.length)
                                                   ? cbAudioEngine.model[cbAudioEngine.currentIndex].value
@@ -79,8 +79,8 @@ ScrollView {
     function rebuildTargetModel(st) {
         var defSink = st.default_sink || ""
         var list = [
-            { label: defSink ? ("跟隨系統預設（目前：" + defSink + "）") : "跟隨系統預設（自動接 Viper4Linux / 預設輸出）", value: "auto" },
-            { label: "直連實體硬體（繞過 Viper4Linux・最低延遲）", value: "physical" }
+            { label: defSink ? ("跟隨系統預設（目前：" + defSink + "）") : "跟隨系統預設（自動接系統音效 / DSP 輸出）", value: "auto" },
+            { label: "直連實體硬體（繞過系統混音與 DSP・最低延遲）", value: "physical" }
         ]
         var sinks = st.sinks || []
         for (var i = 0; i < sinks.length; i++) {
@@ -398,7 +398,7 @@ ScrollView {
             Rectangle { Layout.fillWidth: true; Layout.topMargin: 10; height: 1; color: Theme.line }
             Text { text: "低延遲音訊同步"; font.family: Theme.sansFont; font.pixelSize: 15; font.weight: Font.Bold; color: Theme.text; Layout.topMargin: 4 }
             Text {
-                text: "支援 v2 原生虛擬 Intel HDA（Word-Clock 鎖頻・~3 ms・Bit-Perfect 0 重採樣・微軟內建 hdaudio.sys 熱插拔）與 v1 IVSHMEM 環形緩衝。"
+                text: "支援 v2 原生虛擬 Intel HDA（Word-Clock 鎖頻・低延遲・Bit-Perfect 0 重採樣・微軟內建 hdaudio.sys 熱插拔）與 v1 IVSHMEM 環形緩衝。"
                 font.family: Theme.sansFont; font.pixelSize: 12; color: Theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true
             }
             Text {
@@ -421,7 +421,7 @@ ScrollView {
                     }
                     if (st.mode === "hda") {
                         var qf = st.quantum_frames ? (st.quantum_frames + "f / ") : ""
-                        var hlat = st.est_play_latency_ms !== undefined ? (Number(st.est_play_latency_ms).toFixed(1) + " ms") : "~3 ms"
+                        var hlat = st.est_play_latency_ms !== undefined ? (Number(st.est_play_latency_ms).toFixed(1) + " ms") : "-"
                         var hrate = st.host_rate ? (st.host_rate + " Hz") : "48000 Hz"
                         var hrt = st.rt_enabled ? ("RT FIFO " + (st.rt_prio || 50)) : "Word-Clock"
                         var hslots = (st.slots || 1) + " 通道"
@@ -452,7 +452,7 @@ ScrollView {
                         Layout.maximumWidth: 560
                         textRole: "label"
                         model: [
-                            { label: "nt-hda v2（原生 Intel HDA・~3 ms・Bit-Perfect・免驅動熱插拔）", value: "hda" },
+                            { label: "nt-hda v2（原生 Intel HDA・低延遲・Bit-Perfect・免驅動熱插拔）", value: "hda" },
                             { label: "nt-audio v1（IVSHMEM WASAPI 環形緩衝・相容備援）", value: "ivshmem" }
                         ]
                     }
@@ -470,8 +470,8 @@ ScrollView {
                         Layout.maximumWidth: 560
                         textRole: "label"
                         model: [
-                            { label: "PipeWire-Pulse（走系統混音器・自動接 Viper / KDE 音量切換）", value: "pulse" },
-                            { label: "PipeWire-JACK（Word-Clock ~3 ms・最低延遲・可指定 Viper/硬體）", value: "jack" }
+                            { label: "PipeWire-Pulse（走系統混音器・自動跟隨系統音量與音效路由）", value: "pulse" },
+                            { label: "PipeWire-JACK（Word-Clock 鎖頻・最低延遲・可指定輸出裝置）", value: "jack" }
                         ]
                     }
                     Item { Layout.fillWidth: true }
@@ -523,7 +523,7 @@ ScrollView {
                         model: [
                             { label: "自動偵測（PipeWire / Pulse / JACK / ALSA）", value: "auto" },
                             { label: "JACK RT（超低延遲直連 jackd）", value: "jack" },
-                            { label: "PulseAudio（走系統混音器 / Viper）", value: "pulse" },
+                            { label: "PulseAudio（走系統混音器與預設輸出）", value: "pulse" },
                             { label: "PipeWire（原生低延遲）", value: "pipewire" },
                             { label: "ALSA（直接硬體輸出）", value: "alsa" }
                         ]
