@@ -20,7 +20,7 @@ ScrollView {
     signal reconnectRailClicked()
     signal browserWizardClicked()
     signal browserTestClicked()
-    signal audioApplyClicked(string backend, string micMode, int latencyMs)
+    signal audioApplyClicked(string engine, int hdaSlots, string backend, string micMode, int latencyMs)
     signal audioAuthRtClicked()
     signal audioStopClicked()
 
@@ -67,11 +67,29 @@ ScrollView {
         { name: "OpenGL", icon: "globe", exe: "C:\\nt-seamless\\gl-demo.exe", arg: "" }
     ]
 
+    property string _lastAudioPrefSig: ""
+    readonly property string selectedAudioEngine: (cbAudioEngine.currentIndex >= 0 && cbAudioEngine.currentIndex < cbAudioEngine.model.length)
+                                                  ? cbAudioEngine.model[cbAudioEngine.currentIndex].value
+                                                  : "ivshmem"
+
     function syncAudioCombos() {
         var st = scroll.audioStatus || {}
+        var bname = scroll.bottle ? scroll.bottle.name : ""
+        var engVal = st.pref_engine || "ivshmem"
+        var slotsVal = st.pref_hda_slots !== undefined ? Number(st.pref_hda_slots) : 1
         var bkVal = st.pref_backend || "auto"
         var micVal = st.pref_mic_mode || "auto"
         var latVal = st.pref_latency_ms !== undefined ? st.pref_latency_ms : 0
+        var sig = bname + "|" + engVal + "|" + slotsVal + "|" + bkVal + "|" + micVal + "|" + latVal
+        if (sig === scroll._lastAudioPrefSig) return
+        scroll._lastAudioPrefSig = sig
+
+        for (var e = 0; e < cbAudioEngine.model.length; e++) {
+            if (cbAudioEngine.model[e].value === engVal) { cbAudioEngine.currentIndex = e; break }
+        }
+        for (var s = 0; s < cbHdaSlots.model.length; s++) {
+            if (cbHdaSlots.model[s].value === slotsVal) { cbHdaSlots.currentIndex = s; break }
+        }
         for (var i = 0; i < cbAudioBackend.model.length; i++) {
             if (cbAudioBackend.model[i].value === bkVal) { cbAudioBackend.currentIndex = i; break }
         }
@@ -84,6 +102,7 @@ ScrollView {
     }
 
     onAudioStatusChanged: syncAudioCombos()
+    onBottleChanged: syncAudioCombos()
 
     Item {
         width: scroll.availableWidth
@@ -338,11 +357,11 @@ ScrollView {
                 }
             }
 
-            // 低延遲音訊同步 (IVSHMEM)
+            // 低延遲音訊同步 (nt-hda v2 / IVSHMEM v1)
             Rectangle { Layout.fillWidth: true; Layout.topMargin: 10; height: 1; color: Theme.line }
-            Text { text: "低延遲音訊同步 (IVSHMEM)"; font.family: Theme.sansFont; font.pixelSize: 15; font.weight: Font.Bold; color: Theme.text; Layout.topMargin: 4 }
+            Text { text: "低延遲音訊同步"; font.family: Theme.sansFont; font.pixelSize: 15; font.weight: Font.Bold; color: Theme.text; Layout.topMargin: 4 }
             Text {
-                text: "透過共享記憶體無鎖環形緩衝區傳輸，支援 JACK / PipeWire / PulseAudio / ALSA 與雙路麥克風切換。"
+                text: "支援 v2 原生虛擬 Intel HDA（Word-Clock 鎖頻・~3 ms・Bit-Perfect 0 重採樣・微軟內建 hdaudio.sys 熱插拔）與 v1 IVSHMEM 環形緩衝。"
                 font.family: Theme.sansFont; font.pixelSize: 12; color: Theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true
             }
             Text {
@@ -353,7 +372,7 @@ ScrollView {
                 font.pixelSize: 13
                 color: {
                     var st = scroll.audioStatus || {}
-                    if (st.host_alive && st.rt_enabled) return Theme.accent
+                    if (st.host_alive && (st.rt_enabled || st.mode === "hda")) return Theme.accent
                     if (st.host_alive && !st.rt_enabled) return Theme.warn
                     return Theme.muted
                 }
@@ -362,6 +381,15 @@ ScrollView {
                     if (!st.host_alive) {
                         var canRt = st.can_rt !== false
                         return "音訊狀態：尚未啟動" + (canRt ? "（系統已授權 SCHED_FIFO RT）" : "（未授權 RT，建議先授權以降低延遲）")
+                    }
+                    if (st.mode === "hda") {
+                        var qf = st.quantum_frames ? (st.quantum_frames + "f / ") : ""
+                        var hlat = st.est_play_latency_ms !== undefined ? (Number(st.est_play_latency_ms).toFixed(1) + " ms") : "~3 ms"
+                        var hrate = st.host_rate ? (st.host_rate + " Hz") : "48000 Hz"
+                        var hrt = st.rt_enabled ? ("RT FIFO " + (st.rt_prio || 88)) : "PipeWire Word-Clock"
+                        var hslots = (st.slots || 1) + " 通道"
+                        var hag = st.agent_alive ? "Windows hdaudio.sys 已就緒" : "等待 Windows 辨識"
+                        return "音訊狀態：運作中 · " + (st.backend || "nt-hda") + " " + hrate + " (" + qf + hlat + ") · " + hrt + " · Bit-Perfect · " + hslots + " · " + hag
                     }
                     var rtTxt = st.rt_enabled ? ("RT FIFO " + (st.rt_prio || 50)) : "一般排程 (未啟用 RT)"
                     var lat = st.est_play_latency_ms !== undefined ? (Number(st.est_play_latency_ms).toFixed(1) + " ms") : "-"
@@ -379,6 +407,42 @@ ScrollView {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 10
+                    Text { text: "音訊引擎"; font.family: Theme.sansFont; font.pixelSize: 14; color: Theme.text; Layout.preferredWidth: 84 }
+                    StyledComboBox {
+                        id: cbAudioEngine
+                        Layout.fillWidth: false
+                        Layout.maximumWidth: 560
+                        textRole: "label"
+                        model: [
+                            { label: "nt-hda v2（原生 Intel HDA・~3 ms・Bit-Perfect・免驅動熱插拔）", value: "hda" },
+                            { label: "nt-audio v1（IVSHMEM WASAPI 環形緩衝・相容備援）", value: "ivshmem" }
+                        ]
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    visible: scroll.selectedAudioEngine === "hda"
+                    Text { text: "通道組態"; font.family: Theme.sansFont; font.pixelSize: 14; color: Theme.text; Layout.preferredWidth: 84 }
+                    StyledComboBox {
+                        id: cbHdaSlots
+                        Layout.fillWidth: false
+                        Layout.maximumWidth: 560
+                        textRole: "label"
+                        model: [
+                            { label: "標準單卡（1 輸出 + 1 麥克風・最簡潔）", value: 1 },
+                            { label: "14+1 多通道池（15 獨立輸出 + 1 麥克風・Per-App 路由）", value: 15 }
+                        ]
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    visible: scroll.selectedAudioEngine !== "hda"
                     Text { text: "輸出後端"; font.family: Theme.sansFont; font.pixelSize: 14; color: Theme.text; Layout.preferredWidth: 84 }
                     StyledComboBox {
                         id: cbAudioBackend
@@ -399,6 +463,7 @@ ScrollView {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 10
+                    visible: scroll.selectedAudioEngine !== "hda"
                     Text { text: "麥克風模式"; font.family: Theme.sansFont; font.pixelSize: 14; color: Theme.text; Layout.preferredWidth: 84 }
                     StyledComboBox {
                         id: cbAudioMic
@@ -418,6 +483,7 @@ ScrollView {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 10
+                    visible: scroll.selectedAudioEngine !== "hda"
                     Text { text: "緩衝延遲"; font.family: Theme.sansFont; font.pixelSize: 14; color: Theme.text; Layout.preferredWidth: 84 }
                     StyledComboBox {
                         id: cbAudioLatency
@@ -439,10 +505,12 @@ ScrollView {
                 spacing: 8
                 Layout.topMargin: 4
                 StyledButton {
-                    text: "啟動 / 套用音訊"
+                    text: scroll.selectedAudioEngine === "hda" ? "熱插拔 / 套用 nt-hda" : "啟動 / 套用音訊"
                     kind: "primary"
                     enabled: !scroll.busy && scroll.isRun
                     onClicked: scroll.audioApplyClicked(
+                        cbAudioEngine.model[cbAudioEngine.currentIndex].value,
+                        cbHdaSlots.model[cbHdaSlots.currentIndex].value,
                         cbAudioBackend.model[cbAudioBackend.currentIndex].value,
                         cbAudioMic.model[cbAudioMic.currentIndex].value,
                         cbAudioLatency.model[cbAudioLatency.currentIndex].value
@@ -456,7 +524,7 @@ ScrollView {
                     onClicked: scroll.audioAuthRtClicked()
                 }
                 StyledButton {
-                    text: "停止音訊"
+                    text: (scroll.audioStatus && scroll.audioStatus.mode === "hda" && scroll.audioStatus.host_alive) ? "熱拔除 / 停止音訊" : "停止音訊"
                     enabled: !scroll.busy && scroll.audioStatus && Boolean(scroll.audioStatus.host_alive)
                     onClicked: scroll.audioStopClicked()
                 }
