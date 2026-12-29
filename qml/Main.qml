@@ -18,6 +18,7 @@ ApplicationWindow {
     property var hostStatus: ({})
     property var audioByBottle: ({})
     property var queueByBottle: ({})
+    property var cpuTuneByBottle: ({})
     property string defaultBaseImg: ""
     property string selectedName: ""
     property int busyCount: 0
@@ -40,6 +41,7 @@ ApplicationWindow {
         return bottles.length > 0 ? bottles[0] : null
     }
     readonly property var currentAudio: (currentBottle && audioByBottle[currentBottle.name]) ? audioByBottle[currentBottle.name] : ({})
+    readonly property var currentCpuTune: (currentBottle && cpuTuneByBottle[currentBottle.name]) ? cpuTuneByBottle[currentBottle.name] : ({})
     readonly property var currentQueueRows: {
         if (!currentBottle) return []
         var j = queueByBottle[currentBottle.name]
@@ -198,6 +200,7 @@ ApplicationWindow {
                     win.hostStatus = result.host || ({})
                     win.audioByBottle = result.audio_by_bottle || ({})
                     win.queueByBottle = result.queue_by_bottle || ({})
+                    win.cpuTuneByBottle = result.cpu_tune_by_bottle || ({})
                     if (!win.selectedName && bl.length > 0) {
                         win.selectedName = bl[0].name
                     }
@@ -599,8 +602,16 @@ ApplicationWindow {
                             SystemTab {
                                 id: sysTab
                                 bottle: win.currentBottle
+                                cpuTune: win.currentCpuTune
                                 defaultBaseImg: win.defaultBaseImg
                                 busy: win.isBusy
+                                onApplyCpuTuneClicked: function(shares, pinMode) {
+                                    win.runAction("套用處理器排程", "set_cpu_tune", {
+                                        name: win.currentBottle.name,
+                                        cpu_shares: shares,
+                                        pin_mode: pinMode
+                                    })
+                                }
                                 onDeployAgentsClicked: win.runAction("部署 Windows 端元件", "deploy_shm_and_gpu_agents", { name: win.currentBottle.name })
                                 onPickBaseClicked: {
                                     var p = Backend.pickOpenFile("選擇新的 Windows Base qcow2", "", "QCOW2 (*.qcow2)")

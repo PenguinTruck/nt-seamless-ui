@@ -5,14 +5,68 @@ import QtQuick.Layouts
 ScrollView {
     id: scroll
     property var bottle: null
+    property var cpuTune: ({})
     property string defaultBaseImg: ""
     property bool busy: false
+    property string _lastCpuTuneSig: ""
 
+    signal applyCpuTuneClicked(int shares, string pinMode)
     signal deployAgentsClicked()
     signal pickBaseClicked()
     signal swapClicked(var subargs)
 
     function setNewBasePath(p) { edNewBase.text = p }
+
+    readonly property var sharesModel: {
+        var ct = scroll.cpuTune || {}
+        var defS = ct.default_shares ? Number(ct.default_shares) : 100
+        var lowS = Math.max(10, Math.round(defS / 2))
+        var audS = defS * 3
+        var hiS  = defS * 6
+        return [
+            { label: "標準（" + defS + "・與系統一般程序同級）", value: defS },
+            { label: "音訊優先（" + audS + "・高負載時優先喚醒音訊，推薦）", value: audS },
+            { label: "高優先（" + hiS + "・編譯／重載下保護 VM 與遊戲）", value: hiS },
+            { label: "背景省電（" + lowS + "・讓 Linux 優先使用 CPU）", value: lowS }
+        ]
+    }
+
+    readonly property var pinModel: {
+        var ct = scroll.cpuTune || {}
+        var allS = ct.all_cpuset || "全部"
+        var pS = ct.p_cpuset || "P 核"
+        return [
+            { label: "全部核心（自動調度・" + allS + "）", value: "auto" },
+            { label: "偏好 P 核池（不獨佔・" + pS + "・避免掉去 E 核）", value: "pcores" }
+        ]
+    }
+
+    function syncCpuTuneCombos() {
+        var ct = scroll.cpuTune || {}
+        var bname = scroll.bottle ? scroll.bottle.name : ""
+        var sh = ct.cpu_shares !== undefined ? Number(ct.cpu_shares) : (ct.default_shares ? Number(ct.default_shares) : 100)
+        var pm = ct.pin_mode || "auto"
+        var sig = bname + "|" + sh + "|" + pm + "|" + (ct.is_hybrid ? "1" : "0")
+        if (sig === _lastCpuTuneSig) return
+        _lastCpuTuneSig = sig
+
+        var sm = scroll.sharesModel
+        var bestIdx = 0
+        var bestDist = 1e9
+        for (var i = 0; i < sm.length; i++) {
+            var d = Math.abs(sm[i].value - sh)
+            if (d < bestDist) { bestDist = d; bestIdx = i }
+        }
+        cbCpuShares.currentIndex = bestIdx
+
+        var pModel = scroll.pinModel
+        for (var j = 0; j < pModel.length; j++) {
+            if (pModel[j].value === pm) { cbCpuPin.currentIndex = j; break }
+        }
+    }
+
+    onCpuTuneChanged: syncCpuTuneCombos()
+    onBottleChanged: syncCpuTuneCombos()
 
     contentWidth: availableWidth
     clip: true
@@ -113,6 +167,74 @@ ScrollView {
                     return "Windows 已用 " + Backend.humanSize(scroll.usedKb * 1024)
                            + " · 彈性分配 " + Backend.humanSize(scroll.givenKb * 1024)
                            + " · 上限 " + Backend.humanSize(scroll.maxKb * 1024)
+                }
+            }
+
+            // CPU scheduling & optional hybrid P-core pool (live adjustable)
+            Rectangle { Layout.fillWidth: true; Layout.topMargin: 10; height: 1; color: Theme.line }
+            Text { text: "處理器排程（即時動態調整）"; font.family: Theme.sansFont; font.pixelSize: 15; font.weight: Font.Bold; color: Theme.text; Layout.topMargin: 4 }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.family: Theme.sansFont
+                font.pixelSize: 12
+                color: Theme.muted
+                text: {
+                    var ct = scroll.cpuTune || {}
+                    var sh = ct.cpu_shares !== undefined ? ct.cpu_shares : "-"
+                    var pm = ct.pin_mode === "pcores" ? ("偏好 P 核池 (" + (ct.p_cpuset || "-") + ")") : ("全部核心 (" + (ct.all_cpuset || "-") + ")")
+                    var hyb = ct.is_hybrid
+                        ? (" · 偵測到大小核 (P 核 " + ct.p_cpuset + " / E 核 " + ct.e_cpuset + ")")
+                        : (ct.total_cpus ? (" · " + ct.total_cpus + " 執行緒") : "")
+                    return "目前：排程權重 " + sh + " · 核心池 " + pm + hyb + "（開機運作中即可即時套用，免重開機）"
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Text { text: "排程權重"; font.family: Theme.sansFont; font.pixelSize: 14; color: Theme.text; Layout.preferredWidth: 84 }
+                    StyledComboBox {
+                        id: cbCpuShares
+                        Layout.fillWidth: false
+                        Layout.maximumWidth: 520
+                        textRole: "label"
+                        model: scroll.sharesModel
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    visible: Boolean(scroll.cpuTune && scroll.cpuTune.is_hybrid)
+                    Text { text: "vCPU 核心池"; font.family: Theme.sansFont; font.pixelSize: 14; color: Theme.text; Layout.preferredWidth: 84 }
+                    StyledComboBox {
+                        id: cbCpuPin
+                        Layout.fillWidth: false
+                        Layout.maximumWidth: 520
+                        textRole: "label"
+                        model: scroll.pinModel
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+                RowLayout {
+                    spacing: 8
+                    StyledButton {
+                        text: scroll.isRun ? "即時套用排程" : "套用排程設定"
+                        kind: "primary"
+                        enabled: !scroll.busy && scroll.bottle !== null
+                        onClicked: {
+                            var sm = scroll.sharesModel
+                            var sh = (cbCpuShares.currentIndex >= 0 && cbCpuShares.currentIndex < sm.length)
+                                     ? sm[cbCpuShares.currentIndex].value : 100
+                            var pModel = scroll.pinModel
+                            var pm = (cbCpuPin.currentIndex >= 0 && cbCpuPin.currentIndex < pModel.length)
+                                     ? pModel[cbCpuPin.currentIndex].value : "auto"
+                            scroll.applyCpuTuneClicked(sh, pm)
+                        }
+                    }
                 }
             }
 
