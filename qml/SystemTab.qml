@@ -253,8 +253,10 @@ ScrollView {
                         }
                     }
                     StyledButton {
-                        text: "授權系統排程權重"
-                        visible: Boolean(scroll.cpuTune && scroll.cpuTune.cgroup_v2 && scroll.cpuTune.slice_synced === false)
+                        text: (scroll.cpuTune && scroll.cpuTune.can_tune_slice) ? "系統排程已授權" : "授權系統排程權重"
+                        kind: (scroll.cpuTune && scroll.cpuTune.cgroup_v2 && !scroll.cpuTune.can_tune_slice) ? "danger" : "normal"
+                        tip: "透過系統授權 (pkexec) 安裝 polkit 規則，允許免密碼即時調整 systemd machine.slice CPUWeight"
+                        visible: Boolean(scroll.cpuTune && scroll.cpuTune.cgroup_v2)
                         enabled: !scroll.busy
                         onClicked: scroll.authorizeSliceClicked()
                     }
