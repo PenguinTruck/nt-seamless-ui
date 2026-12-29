@@ -24,10 +24,10 @@ ScrollView {
         var audS = defS * 3
         var hiS  = defS * 6
         return [
-            { label: "標準（" + defS + "・與系統一般程序同級）", value: defS },
-            { label: "音訊優先（" + audS + "・高負載時優先喚醒音訊，推薦）", value: audS },
-            { label: "高優先（" + hiS + "・編譯／重載下保護 VM 與遊戲）", value: hiS },
-            { label: "背景省電（" + lowS + "・讓 Linux 優先使用 CPU）", value: lowS }
+            { label: "標準（" + defS + "・與 Linux 一般程序同級）", value: defS },
+            { label: "偏高（" + audS + "・高負載下優先回應短喚醒，推薦）", value: audS },
+            { label: "高（" + hiS + "・重負載下優先分配給 VM）", value: hiS },
+            { label: "低（" + lowS + "・讓 Linux 主機優先使用 CPU）", value: lowS }
         ]
     }
 
