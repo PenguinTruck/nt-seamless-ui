@@ -534,11 +534,12 @@ ApplicationWindow {
                                     cursor_park: appsTab.cursorPark,
                                     rdp_transport: appsTab.rdpTransport
                                 })
-                                onAudioApplyClicked: function(eng, slots, bk, mic, lat) {
+                                onAudioApplyClicked: function(eng, slots, hbk, htgt, bk, mic, lat) {
                                     var lbl = (eng === "hda") ? "熱插拔 nt-hda 原生音效卡" : "套用低延遲音訊設定"
                                     win.runAction(lbl, "ensure_audio_host", {
                                         name: win.currentBottle.name,
                                         engine: eng, hda_slots: slots,
+                                        hda_backend: hbk, hda_target: htgt,
                                         backend: bk, mic_mode: mic, latency_ms: lat, restart: true
                                     })
                                 }

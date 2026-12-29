@@ -20,7 +20,7 @@ ScrollView {
     signal reconnectRailClicked()
     signal browserWizardClicked()
     signal browserTestClicked()
-    signal audioApplyClicked(string engine, int hdaSlots, string backend, string micMode, int latencyMs)
+    signal audioApplyClicked(string engine, int hdaSlots, string hdaBackend, string hdaTarget, string backend, string micMode, int latencyMs)
     signal audioAuthRtClicked()
     signal audioStopClicked()
 
@@ -68,24 +68,61 @@ ScrollView {
     ]
 
     property string _lastAudioPrefSig: ""
+    property var hdaTargetModel: [
+        { label: "跟隨系統預設（自動接 Viper4Linux / 預設輸出）", value: "auto" },
+        { label: "直連實體硬體（繞過 Viper4Linux・最低延遲）", value: "physical" }
+    ]
     readonly property string selectedAudioEngine: (cbAudioEngine.currentIndex >= 0 && cbAudioEngine.currentIndex < cbAudioEngine.model.length)
                                                   ? cbAudioEngine.model[cbAudioEngine.currentIndex].value
                                                   : "ivshmem"
+
+    function rebuildTargetModel(st) {
+        var defSink = st.default_sink || ""
+        var list = [
+            { label: defSink ? ("跟隨系統預設（目前：" + defSink + "）") : "跟隨系統預設（自動接 Viper4Linux / 預設輸出）", value: "auto" },
+            { label: "直連實體硬體（繞過 Viper4Linux・最低延遲）", value: "physical" }
+        ]
+        var sinks = st.sinks || []
+        for (var i = 0; i < sinks.length; i++) {
+            list.push({ label: sinks[i].label || sinks[i].name, value: sinks[i].name })
+        }
+        return list
+    }
 
     function syncAudioCombos() {
         var st = scroll.audioStatus || {}
         var bname = scroll.bottle ? scroll.bottle.name : ""
         var engVal = st.pref_engine || "ivshmem"
         var slotsVal = st.pref_hda_slots !== undefined ? Number(st.pref_hda_slots) : 1
+        var hbkVal = st.pref_hda_backend || "pulse"
+        var htgtVal = st.pref_hda_target || "auto"
         var bkVal = st.pref_backend || "auto"
         var micVal = st.pref_mic_mode || "auto"
         var latVal = st.pref_latency_ms !== undefined ? st.pref_latency_ms : 0
-        var sig = bname + "|" + engVal + "|" + slotsVal + "|" + bkVal + "|" + micVal + "|" + latVal
+        var sinks = st.sinks || []
+        var sinkKey = (st.default_sink || "") + ":" + sinks.length
+        var sig = bname + "|" + engVal + "|" + slotsVal + "|" + hbkVal + "|" + htgtVal + "|" + bkVal + "|" + micVal + "|" + latVal + "|" + sinkKey
         if (sig === scroll._lastAudioPrefSig) return
+        var prevUserTarget = (cbHdaTarget.currentIndex >= 0 && cbHdaTarget.currentIndex < scroll.hdaTargetModel.length)
+                             ? scroll.hdaTargetModel[cbHdaTarget.currentIndex].value : htgtVal
+        var isOnlySinkRefresh = scroll._lastAudioPrefSig.length > 0 &&
+                                scroll._lastAudioPrefSig.split("|").slice(0, 8).join("|") === sig.split("|").slice(0, 8).join("|")
         scroll._lastAudioPrefSig = sig
+
+        scroll.hdaTargetModel = rebuildTargetModel(st)
+        var targetToSelect = isOnlySinkRefresh ? prevUserTarget : htgtVal
+        var foundT = 0
+        for (var t = 0; t < scroll.hdaTargetModel.length; t++) {
+            if (scroll.hdaTargetModel[t].value === targetToSelect) { foundT = t; break }
+        }
+        cbHdaTarget.currentIndex = foundT
+        if (isOnlySinkRefresh) return
 
         for (var e = 0; e < cbAudioEngine.model.length; e++) {
             if (cbAudioEngine.model[e].value === engVal) { cbAudioEngine.currentIndex = e; break }
+        }
+        for (var hb = 0; hb < cbHdaBackend.model.length; hb++) {
+            if (cbHdaBackend.model[hb].value === hbkVal) { cbHdaBackend.currentIndex = hb; break }
         }
         for (var s = 0; s < cbHdaSlots.model.length; s++) {
             if (cbHdaSlots.model[s].value === slotsVal) { cbHdaSlots.currentIndex = s; break }
@@ -386,10 +423,11 @@ ScrollView {
                         var qf = st.quantum_frames ? (st.quantum_frames + "f / ") : ""
                         var hlat = st.est_play_latency_ms !== undefined ? (Number(st.est_play_latency_ms).toFixed(1) + " ms") : "~3 ms"
                         var hrate = st.host_rate ? (st.host_rate + " Hz") : "48000 Hz"
-                        var hrt = st.rt_enabled ? ("RT FIFO " + (st.rt_prio || 88)) : "PipeWire Word-Clock"
+                        var hrt = st.rt_enabled ? ("RT FIFO " + (st.rt_prio || 50)) : "Word-Clock"
                         var hslots = (st.slots || 1) + " 通道"
+                        var htgt = st.target_sink ? (" → " + st.target_sink) : ""
                         var hag = st.agent_alive ? "Windows hdaudio.sys 已就緒" : "等待 Windows 辨識"
-                        return "音訊狀態：運作中 · " + (st.backend || "nt-hda") + " " + hrate + " (" + qf + hlat + ") · " + hrt + " · Bit-Perfect · " + hslots + " · " + hag
+                        return "音訊狀態：運作中 · " + (st.backend || "nt-hda") + htgt + " · " + hrate + " (" + qf + hlat + ") · " + hrt + " · " + hslots + " · " + hag
                     }
                     var rtTxt = st.rt_enabled ? ("RT FIFO " + (st.rt_prio || 50)) : "一般排程 (未啟用 RT)"
                     var lat = st.est_play_latency_ms !== undefined ? (Number(st.est_play_latency_ms).toFixed(1) + " ms") : "-"
@@ -417,6 +455,39 @@ ScrollView {
                             { label: "nt-hda v2（原生 Intel HDA・~3 ms・Bit-Perfect・免驅動熱插拔）", value: "hda" },
                             { label: "nt-audio v1（IVSHMEM WASAPI 環形緩衝・相容備援）", value: "ivshmem" }
                         ]
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    visible: scroll.selectedAudioEngine === "hda"
+                    Text { text: "HDA 後端"; font.family: Theme.sansFont; font.pixelSize: 14; color: Theme.text; Layout.preferredWidth: 84 }
+                    StyledComboBox {
+                        id: cbHdaBackend
+                        Layout.fillWidth: false
+                        Layout.maximumWidth: 560
+                        textRole: "label"
+                        model: [
+                            { label: "PipeWire-Pulse（走系統混音器・自動接 Viper / KDE 音量切換）", value: "pulse" },
+                            { label: "PipeWire-JACK（Word-Clock ~3 ms・最低延遲・可指定 Viper/硬體）", value: "jack" }
+                        ]
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    visible: scroll.selectedAudioEngine === "hda"
+                    Text { text: "輸出目標"; font.family: Theme.sansFont; font.pixelSize: 14; color: Theme.text; Layout.preferredWidth: 84 }
+                    StyledComboBox {
+                        id: cbHdaTarget
+                        Layout.fillWidth: false
+                        Layout.maximumWidth: 560
+                        textRole: "label"
+                        model: scroll.hdaTargetModel
                     }
                     Item { Layout.fillWidth: true }
                 }
@@ -511,6 +582,8 @@ ScrollView {
                     onClicked: scroll.audioApplyClicked(
                         cbAudioEngine.model[cbAudioEngine.currentIndex].value,
                         cbHdaSlots.model[cbHdaSlots.currentIndex].value,
+                        cbHdaBackend.model[cbHdaBackend.currentIndex].value,
+                        scroll.hdaTargetModel[cbHdaTarget.currentIndex >= 0 ? cbHdaTarget.currentIndex : 0].value,
                         cbAudioBackend.model[cbAudioBackend.currentIndex].value,
                         cbAudioMic.model[cbAudioMic.currentIndex].value,
                         cbAudioLatency.model[cbAudioLatency.currentIndex].value
