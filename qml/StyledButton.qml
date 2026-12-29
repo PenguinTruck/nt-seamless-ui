@@ -5,16 +5,15 @@ Button {
     id: root
     property string kind: "normal" // normal | primary | danger | quiet | tile
     property string iconName: ""
-    property int iconSize: 16
+    property int iconSize: kind === "tile" ? 20 : 16
     property string tip: ""
     property bool isActive: false
 
-    padding: kind === "quiet" ? 6 : (kind === "tile" ? 12 : 12)
-    leftPadding: kind === "quiet" ? 8 : 13
-    rightPadding: kind === "quiet" ? 8 : 13
-    topPadding: kind === "tile" ? 11 : 6
-    bottomPadding: kind === "tile" ? 11 : 6
-    implicitHeight: kind === "tile" ? 46 : 32
+    leftPadding: kind === "quiet" ? 8 : (kind === "tile" ? 12 : 14)
+    rightPadding: kind === "quiet" ? 8 : (kind === "tile" ? 12 : 14)
+    topPadding: kind === "tile" ? 12 : 6
+    bottomPadding: kind === "tile" ? 12 : 6
+    implicitHeight: kind === "tile" ? 50 : 34
     hoverEnabled: true
 
     ToolTip.visible: hovered && tip.length > 0
@@ -47,7 +46,7 @@ Button {
                 visible: root.text.length > 0
                 text: root.text
                 font.family: Theme.sansFont
-                font.pixelSize: 13
+                font.pixelSize: 14
                 font.weight: (root.kind === "primary" || root.kind === "danger") ? Font.DemiBold : Font.Normal
                 color: !root.enabled
                        ? Theme.faint
@@ -82,11 +81,11 @@ Button {
                 return root.hovered ? Theme.raised : "transparent"
             }
             if (root.down) return Theme.select
-            return root.hovered ? Qt.lighter(Theme.raised, Theme.dark ? 1.08 : 0.98) : Theme.raised
+            return Theme.raised
         }
         border.width: (root.kind === "quiet" && !root.activeFocus) ? 0 : 1
         border.color: {
-            if (!root.enabled) return root.kind === "primary" ? Theme.line : "transparent"
+            if (!root.enabled) return root.kind === "quiet" ? "transparent" : Theme.line
             if (root.activeFocus) return root.kind === "primary" ? Theme.text : Theme.accent
             if (root.kind === "primary") return root.hovered ? Theme.accentHi : Theme.accent
             if (root.kind === "danger") return Theme.danger

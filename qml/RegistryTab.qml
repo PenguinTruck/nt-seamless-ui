@@ -110,6 +110,9 @@ Item {
                     anchors.margins: 4
                     model: root.subkeys
                     clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    boundsMovement: Flickable.StopAtBounds
+                    flickDeceleration: 8000
                     delegate: Rectangle {
                         width: ListView.view.width
                         height: 28
@@ -170,6 +173,9 @@ Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        boundsMovement: Flickable.StopAtBounds
+                        flickDeceleration: 8000
                         model: root.values
                         delegate: Rectangle {
                             width: ListView.view.width

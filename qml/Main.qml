@@ -633,6 +633,9 @@ ApplicationWindow {
                     anchors.fill: parent
                     anchors.margins: 10
                     clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    boundsMovement: Flickable.StopAtBounds
+                    flickDeceleration: 8000
                     model: win.logLines
                     delegate: Text {
                         width: ListView.view.width

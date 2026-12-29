@@ -7,7 +7,7 @@ CheckBox {
     property bool mutedLabel: false
     spacing: 8
     hoverEnabled: true
-    implicitHeight: 26
+    implicitHeight: 28
 
     ToolTip.visible: hovered && tip.length > 0
     ToolTip.text: tip
@@ -36,7 +36,7 @@ CheckBox {
     contentItem: Text {
         text: root.text
         font.family: Theme.sansFont
-        font.pixelSize: 13
+        font.pixelSize: 14
         color: !root.enabled ? Theme.faint : (root.mutedLabel ? Theme.muted : Theme.text)
         verticalAlignment: Text.AlignVCenter
         leftPadding: root.indicator.width + root.spacing

@@ -129,6 +129,9 @@ Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        boundsMovement: Flickable.StopAtBounds
+                        flickDeceleration: 8000
                         model: root.queueRows
                         delegate: Rectangle {
                             width: ListView.view.width
@@ -214,6 +217,9 @@ Item {
                         contentWidth: width
                         contentHeight: diffCol.implicitHeight
                         clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        boundsMovement: Flickable.StopAtBounds
+                        flickDeceleration: 8000
 
                         Column {
                             id: diffCol

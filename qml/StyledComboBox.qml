@@ -4,12 +4,37 @@ import QtQuick.Controls.Basic
 ComboBox {
     id: root
     implicitHeight: 34
-    leftPadding: 10
+    implicitWidth: Math.max(120, widestLabelWidth + leftPadding + rightPadding + 16)
+    leftPadding: 9
     rightPadding: 28
     hoverEnabled: true
 
     font.family: Theme.sansFont
-    font.pixelSize: 13
+    font.pixelSize: 14
+
+    property real widestLabelWidth: 0
+
+    function recomputeWidestLabel() {
+        var m = root.model
+        if (!m || !m.length) { widestLabelWidth = 0; return }
+        var maxW = 0
+        for (var i = 0; i < m.length; i++) {
+            var it = m[i]
+            var lbl = root.textRole ? (typeof it === "object" && it !== null ? String(it[root.textRole] || "") : String(it || "")) : String(it || "")
+            comboMetrics.text = lbl
+            if (comboMetrics.advanceWidth > maxW) maxW = comboMetrics.advanceWidth
+        }
+        widestLabelWidth = Math.ceil(maxW)
+    }
+
+    onModelChanged: recomputeWidestLabel()
+    onTextRoleChanged: recomputeWidestLabel()
+    Component.onCompleted: recomputeWidestLabel()
+
+    TextMetrics {
+        id: comboMetrics
+        font: root.font
+    }
 
     delegate: ItemDelegate {
         width: root.width
@@ -19,7 +44,7 @@ ComboBox {
             text: root.textRole ? (typeof modelData === "object" ? modelData[root.textRole] : model[root.textRole]) : modelData
             color: Theme.text
             font.family: Theme.sansFont
-            font.pixelSize: 13
+            font.pixelSize: 14
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
         }
@@ -33,7 +58,7 @@ ComboBox {
         x: root.width - width - 8
         y: (root.height - height) / 2
         name: "down"
-        iconSize: 14
+        iconSize: 16
         strokeColor: root.enabled ? Theme.muted : Theme.faint
     }
 
@@ -64,6 +89,9 @@ ComboBox {
             implicitHeight: contentHeight
             model: root.popup.visible ? root.delegateModel : null
             currentIndex: root.highlightedIndex
+            boundsBehavior: Flickable.StopAtBounds
+            boundsMovement: Flickable.StopAtBounds
+            flickDeceleration: 8000
             ScrollIndicator.vertical: ScrollIndicator {}
         }
         background: Rectangle {

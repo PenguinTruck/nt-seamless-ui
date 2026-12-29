@@ -26,6 +26,25 @@ ScrollView {
 
     contentWidth: availableWidth
     clip: true
+    Component.onCompleted: {
+        if (contentItem && contentItem.hasOwnProperty("boundsBehavior")) {
+            contentItem.boundsBehavior = Flickable.StopAtBounds
+            contentItem.boundsMovement = Flickable.StopAtBounds
+            contentItem.flickDeceleration = 8000
+            contentItem.flickableDirection = Flickable.VerticalFlick
+        }
+    }
+    WheelHandler {
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onWheel: function(ev) {
+            var fl = scroll.contentItem
+            if (!fl || fl.contentHeight <= fl.height) { ev.accepted = false; return }
+            var dy = ev.pixelDelta.y !== 0 ? ev.pixelDelta.y : (ev.angleDelta.y / 120.0) * 64
+            var maxY = Math.max(0, fl.contentHeight - fl.height)
+            fl.contentY = Math.max(0, Math.min(maxY, fl.contentY - dy))
+            ev.accepted = true
+        }
+    }
     function scrollToBottom() {
         if (ScrollBar.vertical) ScrollBar.vertical.position = 1.0 - ScrollBar.vertical.size
     }
@@ -157,9 +176,10 @@ ScrollView {
                     model: scroll.winApps
                     StyledButton {
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 1
                         kind: "tile"
                         iconName: modelData.icon
-                        iconSize: 19
+                        iconSize: 20
                         text: modelData.name
                         tip: modelData.exe
                         enabled: scroll.canLaunch
@@ -186,14 +206,20 @@ ScrollView {
                     model: scroll.gpuApps
                     StyledButton {
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 1
                         kind: "tile"
                         iconName: modelData.icon
-                        iconSize: 19
+                        iconSize: 20
                         text: modelData.name
                         tip: modelData.exe
                         enabled: scroll.canLaunch
                         onClicked: scroll.launchAppClicked(modelData.exe, modelData.arg)
                     }
+                }
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    implicitHeight: 1
                 }
             }
 
@@ -251,10 +277,11 @@ ScrollView {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 10
-                Text { text: "游標停放模式"; font.family: Theme.sansFont; font.pixelSize: 13; color: Theme.muted; Layout.preferredWidth: 92 }
+                Text { text: "游標停放模式"; font.family: Theme.sansFont; font.pixelSize: 13; color: Theme.muted }
                 StyledComboBox {
                     id: cbCursorPark
-                    Layout.fillWidth: true
+                    Layout.fillWidth: false
+                    Layout.maximumWidth: 560
                     textRole: "label"
                     model: [
                         { label: "虛擬停車螢幕 200×200（預設・零疊層・反作弊安全）", value: "monitor" },
@@ -263,14 +290,16 @@ ScrollView {
                     ]
                     onActivated: scroll.cursorPark = model[currentIndex].value
                 }
+                Item { Layout.fillWidth: true }
             }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 10
-                Text { text: "連線模式"; font.family: Theme.sansFont; font.pixelSize: 13; color: Theme.muted; Layout.preferredWidth: 92 }
+                Text { text: "連線模式"; font.family: Theme.sansFont; font.pixelSize: 13; color: Theme.muted }
                 StyledComboBox {
                     id: cbTransport
-                    Layout.fillWidth: true
+                    Layout.fillWidth: false
+                    Layout.maximumWidth: 560
                     textRole: "label"
                     model: [
                         { label: "自動（優先 RAIL AF_VSOCK 本機轉發，無則降級 TCP RDP）", value: "auto" },
@@ -285,6 +314,7 @@ ScrollView {
                     enabled: !scroll.busy && scroll.isRun
                     onClicked: scroll.reconnectRailClicked()
                 }
+                Item { Layout.fillWidth: true }
             }
 
             // Linux 瀏覽器整合
@@ -342,51 +372,67 @@ ScrollView {
                            + " (xrun: U=" + (st.underruns || 0) + " O=" + (st.overruns || 0) + ")"
                 }
             }
-            GridLayout {
+            ColumnLayout {
                 Layout.fillWidth: true
-                columns: 2
-                columnSpacing: 10
-                rowSpacing: 8
+                spacing: 8
 
-                Text { text: "輸出後端"; font.family: Theme.sansFont; font.pixelSize: 13; color: Theme.muted; Layout.preferredWidth: 92 }
-                StyledComboBox {
-                    id: cbAudioBackend
+                RowLayout {
                     Layout.fillWidth: true
-                    textRole: "label"
-                    model: [
-                        { label: "自動偵測（PipeWire / Pulse / JACK / ALSA）", value: "auto" },
-                        { label: "JACK RT（超低延遲直連 jackd）", value: "jack" },
-                        { label: "PulseAudio（走系統混音器 / Viper）", value: "pulse" },
-                        { label: "PipeWire（原生低延遲）", value: "pipewire" },
-                        { label: "ALSA（直接硬體輸出）", value: "alsa" }
-                    ]
+                    spacing: 10
+                    Text { text: "輸出後端"; font.family: Theme.sansFont; font.pixelSize: 14; color: Theme.text; Layout.preferredWidth: 84 }
+                    StyledComboBox {
+                        id: cbAudioBackend
+                        Layout.fillWidth: false
+                        Layout.maximumWidth: 560
+                        textRole: "label"
+                        model: [
+                            { label: "自動偵測（PipeWire / Pulse / JACK / ALSA）", value: "auto" },
+                            { label: "JACK RT（超低延遲直連 jackd）", value: "jack" },
+                            { label: "PulseAudio（走系統混音器 / Viper）", value: "pulse" },
+                            { label: "PipeWire（原生低延遲）", value: "pipewire" },
+                            { label: "ALSA（直接硬體輸出）", value: "alsa" }
+                        ]
+                    }
+                    Item { Layout.fillWidth: true }
                 }
 
-                Text { text: "麥克風模式"; font.family: Theme.sansFont; font.pixelSize: 13; color: Theme.muted; Layout.preferredWidth: 92 }
-                StyledComboBox {
-                    id: cbAudioMic
+                RowLayout {
                     Layout.fillWidth: true
-                    textRole: "label"
-                    model: [
-                        { label: "自動（有虛擬線走 IVSHMEM，否則走 RDP AUDIN）", value: "auto" },
-                        { label: "IVSHMEM 虛擬線（超低延遲，需 VB-Cable）", value: "shm-vcable" },
-                        { label: "RDP AUDIN（免驅動・反作弊安全降級）", value: "rdp-audin" },
-                        { label: "僅播放（關閉麥克風）", value: "off" }
-                    ]
+                    spacing: 10
+                    Text { text: "麥克風模式"; font.family: Theme.sansFont; font.pixelSize: 14; color: Theme.text; Layout.preferredWidth: 84 }
+                    StyledComboBox {
+                        id: cbAudioMic
+                        Layout.fillWidth: false
+                        Layout.maximumWidth: 560
+                        textRole: "label"
+                        model: [
+                            { label: "自動（有虛擬線走 IVSHMEM，否則走 RDP AUDIN）", value: "auto" },
+                            { label: "IVSHMEM 虛擬線（超低延遲，需 VB-Cable）", value: "shm-vcable" },
+                            { label: "RDP AUDIN（免驅動・反作弊安全降級）", value: "rdp-audin" },
+                            { label: "僅播放（關閉麥克風）", value: "off" }
+                        ]
+                    }
+                    Item { Layout.fillWidth: true }
                 }
 
-                Text { text: "緩衝延遲"; font.family: Theme.sansFont; font.pixelSize: 13; color: Theme.muted; Layout.preferredWidth: 92 }
-                StyledComboBox {
-                    id: cbAudioLatency
+                RowLayout {
                     Layout.fillWidth: true
-                    textRole: "label"
-                    model: [
-                        { label: "自動（RT 低延遲・8 ms 緩衝）", value: 0 },
-                        { label: "極低延遲（4 ms 緩衝・建議開啟 RT）", value: 4 },
-                        { label: "低延遲（6 ms 緩衝）", value: 6 },
-                        { label: "平衡（10 ms 緩衝）", value: 10 },
-                        { label: "穩定（20 ms 緩衝・抗高負載）", value: 20 }
-                    ]
+                    spacing: 10
+                    Text { text: "緩衝延遲"; font.family: Theme.sansFont; font.pixelSize: 14; color: Theme.text; Layout.preferredWidth: 84 }
+                    StyledComboBox {
+                        id: cbAudioLatency
+                        Layout.fillWidth: false
+                        Layout.maximumWidth: 560
+                        textRole: "label"
+                        model: [
+                            { label: "自動（RT 低延遲・8 ms 緩衝）", value: 0 },
+                            { label: "極低延遲（4 ms 緩衝・建議開啟 RT）", value: 4 },
+                            { label: "低延遲（6 ms 緩衝）", value: 6 },
+                            { label: "平衡（10 ms 緩衝）", value: 10 },
+                            { label: "穩定（20 ms 緩衝・抗高負載）", value: 20 }
+                        ]
+                    }
+                    Item { Layout.fillWidth: true }
                 }
             }
             RowLayout {

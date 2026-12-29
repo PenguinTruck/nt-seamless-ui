@@ -65,6 +65,9 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            boundsMovement: Flickable.StopAtBounds
+            flickDeceleration: 8000
             model: root.layerRows
             spacing: 2
 

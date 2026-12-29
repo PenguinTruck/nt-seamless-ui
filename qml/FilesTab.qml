@@ -15,6 +15,25 @@ ScrollView {
 
     contentWidth: availableWidth
     clip: true
+    Component.onCompleted: {
+        if (contentItem && contentItem.hasOwnProperty("boundsBehavior")) {
+            contentItem.boundsBehavior = Flickable.StopAtBounds
+            contentItem.boundsMovement = Flickable.StopAtBounds
+            contentItem.flickDeceleration = 8000
+            contentItem.flickableDirection = Flickable.VerticalFlick
+        }
+    }
+    WheelHandler {
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onWheel: function(ev) {
+            var fl = scroll.contentItem
+            if (!fl || fl.contentHeight <= fl.height) { ev.accepted = false; return }
+            var dy = ev.pixelDelta.y !== 0 ? ev.pixelDelta.y : (ev.angleDelta.y / 120.0) * 64
+            var maxY = Math.max(0, fl.contentHeight - fl.height)
+            fl.contentY = Math.max(0, Math.min(maxY, fl.contentY - dy))
+            ev.accepted = true
+        }
+    }
 
     readonly property bool isMounted: bottle !== null && Boolean(bottle.mountpoint)
     readonly property bool isRun: bottle !== null && bottle.state === "running"
