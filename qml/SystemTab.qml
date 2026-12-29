@@ -127,7 +127,7 @@ ScrollView {
             id: body
             x: 24
             y: 20
-            width: Math.min(parent.width - 48, 900)
+            width: Math.max(0, parent.width - 48)
             spacing: 10
 
             // Memory meter
