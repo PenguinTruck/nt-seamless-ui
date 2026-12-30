@@ -618,6 +618,12 @@ ApplicationWindow {
                                         pin_mode: pinMode
                                     })
                                 }
+                                onAutoPowerSaverToggled: function(en) {
+                                    win.runAction(en ? "啟用自動跟隨系統省電模式" : "關閉自動跟隨系統省電模式", "set_cpu_tune", {
+                                        name: win.currentBottle.name,
+                                        auto_power_saver: en
+                                    })
+                                }
                                 onAuthorizeSliceClicked: win.runAction("授權系統排程權重", "authorize_cpu_slice", { name: win.currentBottle ? win.currentBottle.name : "" })
                                 onDeployAgentsClicked: win.runAction("部署 Windows 端元件", "deploy_shm_and_gpu_agents", { name: win.currentBottle.name })
                                 onPickBaseClicked: {

@@ -11,6 +11,7 @@ ScrollView {
     property string _lastCpuTuneSig: ""
 
     signal applyCpuTuneClicked(int shares, string pinMode)
+    signal autoPowerSaverToggled(bool enabled)
     signal authorizeSliceClicked()
     signal deployAgentsClicked()
     signal pickBaseClicked()
@@ -36,9 +37,11 @@ ScrollView {
         var ct = scroll.cpuTune || {}
         var allS = ct.all_cpuset || "全部"
         var pS = ct.p_cpuset || "P 核"
+        var eS = ct.e_cpuset || "E 核"
         return [
             { label: "全部核心（自動調度・" + allS + "）", value: "auto" },
-            { label: "偏好 P 核池（不獨佔・" + pS + "・避免掉去 E 核）", value: "pcores" }
+            { label: "偏好 P 核池（不獨佔・" + pS + "・避免掉去 E 核）", value: "pcores" },
+            { label: "僅限 E 核池（省電・" + eS + "・讓 P 核休眠）", value: "ecores" }
         ]
     }
 
@@ -186,11 +189,18 @@ ScrollView {
                     var sl = (ct.cgroup_v2 && ct.slice_weight !== undefined && ct.slice_weight !== null)
                         ? ("（machine.slice " + ct.slice_weight + (ct.user_slice_weight ? (" vs Linux " + ct.user_slice_weight) : "") + "）")
                         : ""
-                    var pm = ct.pin_mode === "pcores" ? ("偏好 P 核池 (" + (ct.p_cpuset || "-") + ")") : ("全部核心 (" + (ct.all_cpuset || "-") + ")")
+                    var pm = ct.pin_mode === "pcores"
+                        ? ("偏好 P 核池 (" + (ct.p_cpuset || "-") + ")")
+                        : (ct.pin_mode === "ecores"
+                            ? ("僅限 E 核池 (" + (ct.e_cpuset || "-") + ")")
+                            : ("全部核心 (" + (ct.all_cpuset || "-") + ")"))
+                    var pwr = ct.auto_power_saver
+                        ? (ct.host_power_saver ? " · 省電模式自動套用中" : " · 已啟用省電自動跟隨")
+                        : ""
                     var hyb = ct.is_hybrid
                         ? (" · 偵測到大小核 (P 核 " + ct.p_cpuset + " / E 核 " + ct.e_cpuset + ")")
                         : (ct.total_cpus ? (" · " + ct.total_cpus + " 執行緒") : "")
-                    return "目前：排程權重 " + sh + sl + " · 核心池 " + pm + hyb + "（開機運作中即可即時套用，免重開機）"
+                    return "目前：排程權重 " + sh + sl + " · 核心池 " + pm + pwr + hyb + "（開機運作中即可即時套用，免重開機）"
                 }
             }
             Text {
@@ -235,6 +245,12 @@ ScrollView {
                         model: scroll.pinModel
                     }
                     Item { Layout.fillWidth: true }
+                }
+                StyledCheckBox {
+                    text: "自動跟隨系統省電模式（power-saver 時自動切去 E 核池＋低權重，插電自動還原）"
+                    checked: Boolean(scroll.cpuTune && scroll.cpuTune.auto_power_saver)
+                    enabled: !scroll.busy && scroll.bottle !== null
+                    onToggled: scroll.autoPowerSaverToggled(checked)
                 }
                 RowLayout {
                     spacing: 8
