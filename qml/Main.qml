@@ -518,6 +518,12 @@ ApplicationWindow {
                                     cursor_park: appsTab.cursorPark,
                                     rdp_transport: appsTab.rdpTransport
                                 })
+                                onMaxFpsApplied: function(fps) {
+                                    win.runAction("套用畫面幀率上限", "set_max_fps", {
+                                        name: win.currentBottle.name,
+                                        max_fps: fps
+                                    })
+                                }
                                 onBrowserWizardClicked: {
                                     wizardWin.bottleName = win.currentBottle.name
                                     wizardWin.gpu = sidebar.selectedGpu

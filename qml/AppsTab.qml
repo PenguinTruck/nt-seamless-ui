@@ -18,6 +18,7 @@ ScrollView {
     signal stopWineClicked()
     signal launchAppClicked(string exe, string args)
     signal reconnectRailClicked()
+    signal maxFpsApplied(int maxFps)
     signal browserWizardClicked()
     signal browserTestClicked()
     signal audioApplyClicked(string engine, int hdaSlots, string hdaBackend, string hdaTarget, string backend, string micMode, int latencyMs)
@@ -329,6 +330,42 @@ ScrollView {
                     checked: scroll.useVsockVideo
                     onToggled: scroll.useVsockVideo = checked
                 }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Text { text: "活躍幀率上限"; font.family: Theme.sansFont; font.pixelSize: 13; color: Theme.muted }
+                StyledComboBox {
+                    id: cbMaxFps
+                    Layout.fillWidth: false
+                    Layout.maximumWidth: 560
+                    textRole: "label"
+                    readonly property var fpsModel: [
+                        { label: "不限（原生・閒置自動降頻至 3 FPS）", value: 0 },
+                        { label: "60 FPS（均衡）", value: 60 },
+                        { label: "30 FPS（省電）", value: 30 },
+                        { label: "15 FPS（強效省電）", value: 15 },
+                        { label: "3 FPS（極致省電掛機・不影響鍵鼠輸入）", value: 3 }
+                    ]
+                    model: fpsModel
+                    currentIndex: {
+                        var want = (scroll.bottle && scroll.bottle.shm_max_fps !== undefined) ? Number(scroll.bottle.shm_max_fps) : 0
+                        for (var i = 0; i < fpsModel.length; i++) {
+                            if (fpsModel[i].value === want) return i
+                        }
+                        return 0
+                    }
+                    onActivated: {
+                        if (scroll.bottle) scroll.maxFpsApplied(fpsModel[currentIndex].value)
+                    }
+                }
+                Text {
+                    text: "（即時生效，免重連）"
+                    font.family: Theme.sansFont
+                    font.pixelSize: 12
+                    color: Theme.muted
+                }
+                Item { Layout.fillWidth: true }
             }
             RowLayout {
                 Layout.fillWidth: true
