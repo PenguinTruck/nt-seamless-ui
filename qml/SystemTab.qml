@@ -194,16 +194,13 @@ ScrollView {
                         : (ct.pin_mode === "ecores"
                             ? ("僅限 E 核池 (" + (ct.e_cpuset || "-") + ")")
                             : ("全部核心 (" + (ct.all_cpuset || "-") + ")"))
-                    var hp = (ct.kvm_halt_poll_ns !== undefined && ct.kvm_halt_poll_ns !== null)
-                        ? (" · KVM 盲等 " + (Number(ct.kvm_halt_poll_ns) === 0 ? "關閉 (0 µs)" : (Math.round(Number(ct.kvm_halt_poll_ns) / 1000) + " µs")))
-                        : ""
                     var pwr = ct.auto_power_saver
                         ? (ct.host_power_saver ? " · 省電模式自動套用中" : " · 已啟用省電自動跟隨")
                         : ""
                     var hyb = ct.is_hybrid
                         ? (" · 偵測到大小核 (P 核 " + ct.p_cpuset + " / E 核 " + ct.e_cpuset + ")")
                         : (ct.total_cpus ? (" · " + ct.total_cpus + " 執行緒") : "")
-                    return "目前：排程權重 " + sh + sl + " · 核心池 " + pm + hp + pwr + hyb + "（開機運作中即可即時套用，免重開機）"
+                    return "目前：排程權重 " + sh + sl + " · 核心池 " + pm + pwr + hyb + "（開機運作中即可即時套用，免重開機）"
                 }
             }
             Text {
@@ -250,7 +247,7 @@ ScrollView {
                     Item { Layout.fillWidth: true }
                 }
                 StyledCheckBox {
-                    text: "自動跟隨系統省電模式（power-saver 時自動切去 E 核池＋低權重＋關閉 KVM 盲等，插電自動還原）"
+                    text: "自動跟隨系統省電模式（power-saver 時自動切去 E 核池＋低權重，插電自動還原）"
                     checked: Boolean(scroll.cpuTune && scroll.cpuTune.auto_power_saver)
                     enabled: !scroll.busy && scroll.bottle !== null
                     onToggled: scroll.autoPowerSaverToggled(checked)
@@ -272,10 +269,9 @@ ScrollView {
                         }
                     }
                     StyledButton {
-                        readonly property bool fullyAuthed: Boolean(scroll.cpuTune && scroll.cpuTune.can_tune_slice && scroll.cpuTune.can_tune_halt_poll)
-                        text: fullyAuthed ? "系統排程與省電已授權" : "授權系統排程與 KVM 省電"
-                        kind: (!fullyAuthed && scroll.cpuTune && scroll.cpuTune.cgroup_v2) ? "danger" : "normal"
-                        tip: "一次性透過系統授權 (pkexec) 安裝 polkit/udev 規則，允許免密碼即時調整 machine.slice 權重與 KVM halt_poll_ns"
+                        text: (scroll.cpuTune && scroll.cpuTune.can_tune_slice) ? "系統排程已授權" : "授權系統排程權重"
+                        kind: (scroll.cpuTune && scroll.cpuTune.cgroup_v2 && !scroll.cpuTune.can_tune_slice) ? "danger" : "normal"
+                        tip: "透過系統授權 (pkexec) 安裝 polkit 規則，允許免密碼即時調整 systemd machine.slice CPUWeight"
                         visible: Boolean(scroll.cpuTune && scroll.cpuTune.cgroup_v2)
                         enabled: !scroll.busy
                         onClicked: scroll.authorizeSliceClicked()
